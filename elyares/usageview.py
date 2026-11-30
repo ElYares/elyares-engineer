@@ -44,7 +44,7 @@ class UsageView:
             if self.chat_open:
                 self.close_chat()
             self.projects_open = self.prefs_open = self.more_open = self.boxes_open = False
-            self.themes_open = self.gf_open = self.sp_open = self.sv_open = self.pm_open = False
+            self.themes_open = self.gf_open = self.sp_open = self.vl_open = self.sv_open = self.pm_open = False
             if self.us_watch is None:
                 self.us_watch = usage.Watcher()
             self.us_watch.refresh()

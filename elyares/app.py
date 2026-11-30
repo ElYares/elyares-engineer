@@ -84,7 +84,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
 from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
-               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, usage, usageview, windowframe, windowview,
+               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
 from .state import MAIN_ROLE, Member, Model, elapsed  # noqa: E402
 
@@ -259,7 +259,7 @@ def rgb(color):
     return mascot.rgba(color)[:3]
 
 
-class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitflowview.GitFlowView, themeview.ThemesView, spotifyview.SpotifyView, serversview.ServersView, usageview.UsageView, pomodoroview.PomodoroView, pomoisland.PomoIslandView, moreview.MoreView, prefsview.PrefsView, workflowview.WorkflowView, windowview.WindowView):
+class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitflowview.GitFlowView, themeview.ThemesView, spotifyview.SpotifyView, serversview.ServersView, vaultview.VaultView, usageview.UsageView, pomodoroview.PomodoroView, pomoisland.PomoIslandView, moreview.MoreView, prefsview.PrefsView, workflowview.WorkflowView, windowview.WindowView):
     _pills_need = (None, 0)             # (con qué letra se midió, ancho): lo que pide el pie de pastillas
 
     def __init__(self, app):
@@ -403,6 +403,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.da = da
         self.chat_widgets(overlay)
         self.boxes_widgets(overlay)
+        self.vault_widgets(overlay)
         self.pomodoro_widgets()
 
         css = Gtk.CssProvider()
@@ -516,6 +517,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.seconds += 1
         self.chat_tick(time.monotonic())
         self.boxes_tick(time.monotonic())
+        self.vault_tick(time.monotonic())
         self.gf_tick(time.monotonic())
         self.projects_tick(self.seconds)
         self.workflows_tick()
@@ -804,6 +806,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.toggle_spotify()
         elif order == 'servers':
             self.toggle_servers()
+        elif order == 'vault':
+            self.toggle_vault()
         elif order == 'usage':
             self.toggle_usage()
         elif order == 'pomodoro':
@@ -1213,6 +1217,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             return 'projects'
         if self.more_open and not self.windowed:
             return 'more'
+        if self.vl_open and not self.windowed:
+            return 'vault'
         if self.sv_open and not self.windowed:
             return 'servers'
         if self.us_open and not self.windowed:
@@ -1363,6 +1369,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             return self.spotify_goal()
         if mode == 'servers':
             return self.servers_goal()
+        if mode == 'vault':
+            return self.vault_goal()
         if mode == 'usage':
             return self.usage_goal()
         if mode == 'pomodoro':
@@ -1780,6 +1788,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             return                      # lo tapa un panel de widgets: nada de lo de debajo se ve
 
         self.boxes_away()               # el buscador de Contenedores no se queda en otro panel
+        self.vault_away()               # ni el campo de Claves; y la base se bloquea
         x0, w, h = self.island_rect(width)
         if h < 0.5 or w < 1:
             self.tip_pop = 0.0
@@ -1815,9 +1824,9 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 cr.stroke()
             self.chat_place(h)
             return
-        if mode in ('more', 'prefs', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'usage', 'pomodoro'):
+        if mode in ('more', 'prefs', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro'):
             {'more': self.draw_more, 'prefs': self.draw_prefs, 'boxes': self.draw_boxes, 'themes': self.draw_themes,
-             'gitflow': self.draw_gitflow, 'spotify': self.draw_spotify, 'servers': self.draw_servers, 'usage': self.draw_usage, 'pomodoro': self.draw_pomodoro}[mode](cr, x0, w, h, clamp((w - 380) / 80) * clamp((h - 90) / 60))
+             'gitflow': self.draw_gitflow, 'spotify': self.draw_spotify, 'servers': self.draw_servers, 'vault': self.draw_vault, 'usage': self.draw_usage, 'pomodoro': self.draw_pomodoro}[mode](cr, x0, w, h, clamp((w - 380) / 80) * clamp((h - 90) / 60))
             cr.restore()
             if edge:
                 cr.append_path(edge)
@@ -3120,7 +3129,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             if hx <= x <= hx + hw and hy <= y <= hy + hh:
                 self.on_hit(kind, key)
                 return
-        if self.windowed or self.target() in ('board', 'chat', 'projects', 'prefs', 'more', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'usage', 'pomodoro') or (self.rows and y > self.rows[0][1]):
+        if self.windowed or self.target() in ('board', 'chat', 'projects', 'prefs', 'more', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro') or (self.rows and y > self.rows[0][1]):
             return                      # en la ventana, un clic en el vacío no hace nada
         if x < x0 + 12 + PET + 4:
             self.poke()
@@ -3154,6 +3163,9 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             return
         if kind == 'servers':
             self.on_servers_hit(key)
+            return
+        if kind == 'vault':
+            self.on_vault_hit(key)
             return
         if kind == 'usage':
             self.on_usage_hit(key)
