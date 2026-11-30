@@ -88,7 +88,7 @@ import cairo
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 from gi.repository import Gtk4LayerShell as LayerShell
 
-from . import chat, fonts, mascot, paint, pomodoro, projects, settings, state, store, themes
+from . import chat, chatdrop, fonts, mascot, paint, pomodoro, projects, settings, state, store, themes
 
 CHAT_W, CHAT_H = 600, 620     # el panel: ancho de la isla con vista previa, y alto
 CHAT_PAD = 16                 # margen por dentro
@@ -184,7 +184,7 @@ class ChatView:
         self.chat = None
         self.chat_open = self.chat_typing = self.chat_quiet = False
         self.chat_scroll, self.chat_pick, self.chat_cache = 0.0, 0, {}
-        self.chat_menu, self.chat_images = None, []
+        self.chat_menu, self.chat_images, self.chat_files = None, [], []
         self.chat_sessions = set()    # las sesiones (del tablero) que son de un chat
         self.chats = {}               # las conversaciones: (agente, raíz del proyecto) -> Chat
         self.chat_watch = False       # se acaba de mandar algo: el tablero sigue a su sesión
@@ -198,7 +198,7 @@ class ChatView:
         self.chat_quiz = None         # la pregunta de opciones en curso: {id, n, answers, marked}
         self.chat_extra = {}          # las otras conversaciones de un agente de solo lectura: clave -> [Chat]
         self.entry = self.entry_box = None
-        self.chat_drafts = {}         # de cada conversación, lo escrito y no enviado: (texto, imágenes)
+        self.chat_drafts = {}         # de cada conversación, lo escrito y no enviado: (texto, imágenes, archivos)
 
     def chat_widgets(self, overlay):
         """La caja de texto: un Gtk.TextView de verdad, dentro de su scroll,
@@ -233,6 +233,24 @@ class ChatView:
         scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
         scroll.connect('scroll', self.on_chat_scroll)
         self.da.add_controller(scroll)
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)      # también sobre la caja de texto, que es un widget encima
+        drop.connect('drop', self.on_chat_drop)
+        drop.connect('enter', self.on_chat_drag, True)
+        drop.connect('leave', self.on_chat_drag, False)
+        overlay.add_controller(drop)
+        hint = Gtk.Label(label='Suelta aquí tus archivos')
+        hint.add_css_class('elyares-drop')
+        hint.set_halign(Gtk.Align.CENTER)
+        hint.set_valign(Gtk.Align.CENTER)
+        hint.set_can_target(False)
+        hint.set_visible(False)
+        overlay.add_overlay(hint)
+        self.drop_hint = hint
+        css = Gtk.CssProvider()
+        css.load_from_string('label.elyares-drop { background: rgba(0, 0, 0, 0.78); color: #ffffff; padding: 18px 26px; '
+                             'border: 2px dashed %s; border-radius: 14px; font-size: 12pt; }' % mascot.accent('engineer'))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
 
     def chat_theme(self):
         if hasattr(self, 'boxes_theme'):
@@ -283,14 +301,14 @@ class ChatView:
         """Guarda lo escrito y no enviado en la conversación a la vista: la caja
         es una sola, pero cada conversación (cada proyecto) conserva su borrador."""
         if self.chat is not None and self.chat_whom == 'chat':
-            self.chat_drafts[self.chat] = (self.chat_text(), list(self.chat_images))
+            self.chat_drafts[self.chat] = (self.chat_text(), list(self.chat_images), list(self.chat_files))
 
     def chat_recall(self):
         """Pone en la caja el borrador de la conversación a la vista."""
         if self.chat is None:
             return
-        text, images = self.chat_drafts.pop(self.chat, ('', []))     # ya está en la caja: no se repone dos veces
-        self.chat_images = list(images)
+        text, images, files = self.chat_drafts.pop(self.chat, ('', [], []))     # ya está en la caja: no se repone dos veces
+        self.chat_images, self.chat_files = list(images), list(files)
         if self.chat_text() != text:
             self.chat_set_text(text)
 
@@ -301,7 +319,7 @@ class ChatView:
         if whom != self.chat_whom:
             self.chat_stash()
             self.chat_whom = whom
-            self.chat_images = []
+            self.chat_images, self.chat_files = [], []
             if whom == 'chat':
                 self.chat_recall()
             elif self.chat_text():
@@ -682,11 +700,11 @@ class ChatView:
         para verlos trabajar a todos."""
         place = self.tab_place(s)         # el proyecto de la pestaña, no por donde ande su Claude
         c = self.chat_for(agent, place)
-        if not c.send(text, self.chat_images):
+        if not c.send(self.chat_outgoing(text), self.chat_images):
             return
         self.chat_hosts[self.chat_key(agent, place)] = s.sid
         self.chat_set_text('')
-        self.chat_images = []
+        self.chat_images, self.chat_files = [], []
         self.focus = None
         self.brief_drop()
 
@@ -939,9 +957,9 @@ class ChatView:
         brief = self.briefing()
         if brief is not None:
             self.brief_send(*brief, text)
-        elif self.chat is not None and self.chat.send(text, self.chat_images):
+        elif self.chat is not None and self.chat.send(self.chat_outgoing(text), self.chat_images):
             self.chat_set_text('')
-            self.chat_images = []
+            self.chat_images, self.chat_files = [], []
             self.chat_scroll = 0.0
             self.chat_watch = True
             # A ver trabajar en el tablero: el chat se cierra y la isla se
@@ -994,6 +1012,9 @@ class ChatView:
                 return True
         if keyval in (Gdk.KEY_v, Gdk.KEY_V) and ctrl:
             return self.chat_paste()
+        if keyval in (Gdk.KEY_o, Gdk.KEY_O) and ctrl:
+            self.chat_attach()
+            return True
         return False
 
     def chat_paste(self):
@@ -1001,10 +1022,39 @@ class ChatView:
         la toma; si no, el texto se pega como siempre."""
         clipboard = self.entry.get_clipboard()
         mimes = clipboard.get_formats().get_mime_types() or []
+        if 'text/uri-list' in mimes or clipboard.get_formats().contain_gtype(Gdk.FileList.__gtype__):
+            clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self.on_chat_pasted_files)
+            return True
         if not any(m.startswith('image/') for m in mimes) or len(self.chat_images) >= CHAT_MAX_IMAGES:
             return False
         clipboard.read_texture_async(None, self.on_chat_pasted)
         return True
+
+    def chat_attach(self):
+        """Ctrl+O: el selector de archivos del sistema (sin ventana madre: la isla es una capa);
+        lo que elijas entra igual que lo pegado."""
+        print('adjuntar: abriendo el selector', file=sys.stderr, flush=True)
+        dialog = Gtk.FileDialog()
+        dialog.set_title('Adjuntar al chat')
+        dialog.open_multiple(None, None, self.on_chat_attached)
+
+    def on_chat_attached(self, dialog, result):
+        try:
+            files = dialog.open_multiple_finish(result)
+        except GLib.Error as e:
+            print(f'adjuntar: sin archivos ({e.message})', file=sys.stderr, flush=True)
+            return                          # lo cerraste sin elegir
+        print(f'adjuntar: {len(files)} archivos', file=sys.stderr, flush=True)
+        self.chat_take_files([f.get_path() for f in files])
+
+    def on_chat_pasted_files(self, clipboard, result):
+        """Archivos copiados en el gestor de archivos y pegados con Ctrl+V."""
+        try:
+            files = clipboard.read_value_finish(result)
+        except GLib.Error:
+            return
+        if files is not None:
+            self.chat_take_files([f.get_path() for f in files.get_files()])
 
     def on_chat_pasted(self, clipboard, result):
         try:
@@ -1014,6 +1064,47 @@ class ChatView:
         if texture is not None:
             self.chat_images.append(texture.save_to_png_bytes().get_data())
             self.ensure_tick()
+
+    def on_chat_drag(self, *args):
+        """Algo se arrastra sobre la isla (o se va): se avisa con un letrero."""
+        entering = args[-1]
+        if entering:
+            print('arrastrar: algo entró a la isla', file=sys.stderr, flush=True)
+        self.drop_hint.set_visible(entering)
+        if entering:
+            return Gdk.DragAction.COPY
+
+    def on_chat_drop(self, _target, files, _x, _y):
+        """Archivos soltados sobre la isla."""
+        self.drop_hint.set_visible(False)
+        print('arrastrar: soltado', file=sys.stderr, flush=True)
+        return self.chat_take_files([f.get_path() for f in files.get_files()])
+
+    def chat_outgoing(self, text):
+        """Lo que se manda: los documentos adjuntos como menciones, y luego lo escrito."""
+        return ' '.join([chatdrop.mention(p) for p in self.chat_files] + ([text.strip()] if text.strip() else []))
+
+    def chat_take_files(self, paths):
+        """Archivos que llegan al chat, pegados con Ctrl+V (arrastrarlos no llega a la isla) o elegidos con Ctrl+O: las imágenes se
+        adjuntan; lo demás queda en la caja como ruta. Con el chat cerrado,
+        se abre. True si tomó algo."""
+        images, others = chatdrop.split(paths)
+        if not images and not others:
+            return False
+        if not self.chat_open or self.chat is None:
+            self.open_chat(typing=True)
+        if self.chat is None:
+            return False
+        for path in images:
+            png = chatdrop.png_of(path) if len(self.chat_images) < CHAT_MAX_IMAGES else None
+            if png is None:
+                others.append(path)         # no cabe o no se lee: Claude la abre por su ruta
+            else:
+                self.chat_images.append(png)
+        self.chat_files += [p for p in others if p not in self.chat_files]
+        self.chat_type(True)
+        self.ensure_tick()
+        return True
 
     def chat_reply_at(self, index):
         """La respuesta a la que pertenece el pie que está en `index`, o ''."""
@@ -1104,6 +1195,10 @@ class ChatView:
             index = int(key[4:])
             if index < len(self.chat_images):
                 del self.chat_images[index]
+        elif key.startswith('doc:'):
+            index = int(key[4:])
+            if index < len(self.chat_files):
+                del self.chat_files[index]
         elif key.startswith(tuple(SIGILS)):
             self.complete(key[1:])
             self.chat_type(True)
@@ -1229,7 +1324,7 @@ class ChatView:
         ih = self.chat_input_h(cr, text_w)
         box_y = status_y - 6 - ih
         bottom = box_y
-        if self.chat_images:
+        if self.chat_images or self.chat_files:
             bottom -= CHAT_CHIP_H + 6
             self.draw_chat_images(cr, left, bottom, width, alpha)
         c = self.chat
@@ -1373,11 +1468,12 @@ class ChatView:
             self.hits.insert(0, ('chat', key, x - 4, ry, width - 8, CHAT_SUGGEST_H))
 
     def draw_chat_images(self, cr, left, y, width, alpha):
-        """Las imágenes pegadas, en etiquetas con su ×, encima de la caja."""
+        """Las imágenes y documentos adjuntos, en etiquetas con su ×, encima de la caja."""
         color = self.chat_color()
         x = left
-        for i, _png in enumerate(self.chat_images):
-            text = f'imagen {i + 1}  ×'
+        chips = [(f'imagen {i + 1}  ×', f'img:{i}') for i in range(len(self.chat_images))]
+        chips += [(f'📄 {chatdrop.short_name(path)}  ×', f'doc:{i}') for i, path in enumerate(self.chat_files)]
+        for text, key in chips:
             layout = self._layout(cr, text, FONT_LINK)
             tw, th = layout.get_pixel_size()
             cw = tw + 20
@@ -1388,7 +1484,7 @@ class ChatView:
             cr.set_line_width(1)
             cr.stroke()
             self.tip_text(cr, layout, x + 10, y + (CHAT_CHIP_H - th) / 2, color, alpha, False)
-            self.hits.append(('chat', f'img:{i}', x, y, cw, CHAT_CHIP_H))
+            self.hits.append(('chat', key, x, y, cw, CHAT_CHIP_H))
             x += cw + 6
 
     def chat_place(self, h):

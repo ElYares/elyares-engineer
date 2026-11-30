@@ -1856,6 +1856,15 @@ class Chat(Dibujo):
         self.isl.on_chat_hit('img:0')
         self.assertEqual(self.isl.chat_images, [b'dos'])
 
+    def test_los_documentos_adjuntos_van_en_etiquetas_y_salen_como_menciones(self):
+        self.conversation()
+        self.isl.chat_files = ['/tmp/un-curso-de-algebra-lineal.pdf', '/tmp/mi nota.txt']
+        self.draw()
+        self.assertIn('📄 un-curso-de-algebra….pdf  ×', self.shown)
+        self.assertEqual(self.isl.chat_outgoing(' hola '), '/tmp/un-curso-de-algebra-lineal.pdf "/tmp/mi nota.txt" hola')
+        self.isl.on_chat_hit('doc:0')
+        self.assertEqual(self.isl.chat_files, ['/tmp/mi nota.txt'])
+
     def test_al_escribir_una_barra_salen_los_comandos(self):
         self.conversation()
         self.isl.chat_text = lambda: '/co'
