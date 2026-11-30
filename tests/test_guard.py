@@ -113,6 +113,23 @@ class SoloLectura(unittest.TestCase):
             with self.subTest(command):
                 self.assertIsNotNone(guard.check(command))
 
+    def test_la_base_de_claves_no_se_toca_ni_para_leer(self):
+        for command in ('cat ~/.local/share/pw/vault.kdbx', 'keepassxc-cli show x.kdbx Web/Gmail',
+                        'echo $(strings a.kdbx)', 'ls ~/.local/share/pw', 'op read op://v/i/password'):
+            with self.subTest(command):
+                self.assertIn('claves', guard.check(command))
+
+    def test_leer_con_read_solo_frena_la_base_de_claves(self):
+        import io
+        def run(mode, payload):
+            err = io.StringIO()
+            code = guard.main([mode], io.StringIO(__import__('json').dumps(payload)), io.StringIO(), err)
+            return code
+        for mode in ('solo-lectura', 'entrega', 'pruebas'):
+            self.assertEqual(run(mode, {'tool_name': 'Read', 'tool_input': {'file_path': '/h/.local/share/pw/vault.kdbx'}}), 2)
+            self.assertEqual(run(mode, {'tool_name': 'Read', 'tool_input': {'file_path': '/proj/src/a.py'}}), 0)
+            self.assertEqual(run(mode, {'tool_name': 'Grep', 'tool_input': {'pattern': 'x', 'path': '/h/a.kdbx'}}), 2)
+
     def test_unas_comillas_sin_cerrar_se_revisan_a_lo_bruto(self):
         self.assertIsNotNone(guard.check("echo 'abierta && rm -rf x"))
         self.assertIsNotNone(guard.check('echo "abierta > salida.txt'))

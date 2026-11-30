@@ -523,8 +523,13 @@ CRUDE = re.compile(r'''(^|[;&|(]\s*)(rm|rmdir|mv|ln|chmod|chown|truncate|dd|sudo
                    re.X | re.M)
 
 
+VAULT = re.compile(r'\.kdbx\b|keepassxc|/\.local/share/pw\b|\bop\s+(read|item|inject|run)\b', re.I)
+
+
 def check(command, scratch=SCRATCH, depth=0):
     """El motivo por el que una línea de Bash no es de solo lectura, o None."""
+    if VAULT.search(command):
+        return 'toca la base de claves (.kdbx / keepassxc): las contraseñas no son de los agentes'
     try:
         tokens = words(command)
     except ValueError:                                # comillas sin cerrar: a lo bruto
@@ -578,6 +583,12 @@ def main(argv=None, stdin=None, out=None, err=None):
     mode = argv[0] if argv else ''
     tool_input = payload.get('tool_input') or {}
     path = tool_input.get('file_path') or ''
+    if payload.get('tool_name') in ('Read', 'Grep', 'Glob'):         # leer no escribe: solo se cuida la base de claves
+        target = ' '.join(str(tool_input.get(k) or '') for k in ('file_path', 'path', 'pattern'))
+        if VAULT.search(target):
+            print('elyares-guard: la base de claves (.kdbx) no es de los agentes.', file=err)
+            return 2
+        return 0
     if mode == 'pruebas' and path:
         if PLAYWRIGHT_CONFIG.match(os.path.basename(path)):
             json.dump({'hookSpecificOutput': {

@@ -11,6 +11,10 @@ hooks:
       hooks:
         - type: command
           command: "$HOME/.local/bin/elyares-guard entrega"
+    - matcher: "Read|Grep|Glob"
+      hooks:
+        - type: command
+          command: "$HOME/.local/bin/elyares-guard entrega"
     - matcher: "Write"
       hooks:
         - type: command
