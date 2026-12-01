@@ -3481,6 +3481,112 @@ class Ventana(Dibujo):
         isl.toggle_servers()                                 # en la ventana no hay
         self.assertFalse(isl.sv_open)
 
+    def _claves_listas(self, entries=('Web/Gmail', 'Banco'), mode='list'):
+        isl = self.isl
+        isl.ensure_tick = mock.Mock()
+        isl.windowed, isl.chat_open, isl.projects_open, isl.prefs_open, isl.more_open = False, False, False, False, False
+        isl.sp_open = isl.sv_open = False
+        isl.vl_vault = mock.Mock(master='x', unlocked=True)
+        isl.vl_open, isl.vl_mode, isl.vl_entries, isl.vl_filter, isl.vl_msg = True, mode, tuple(entries), '', ''
+        return isl
+
+    def test_claves_agrupa_por_proyecto_y_abre_uno_con_un_clic(self):
+        isl = self._claves_listas(('Web/Gmail', 'Web/Drive', 'Banco'))
+        self.draw()
+        keys = self.hit('vault')
+        self.assertEqual(keys[:3], ['close', 'lock', 'new'])
+        self.assertIn('fold\tWeb', keys)
+        self.assertIn('fold\t(sin proyecto)', keys)
+        self.assertNotIn('copy\tWeb/Gmail', keys)               # cerrado: no se ven sus cuentas
+        isl.on_hit('vault', 'fold\tWeb')
+        self.draw()
+        keys = self.hit('vault')
+        for key in ('copy\tWeb/Gmail', 'eye\tWeb/Gmail', 'edit\tWeb/Drive', 'del\tWeb/Drive'):
+            self.assertIn(key, keys)
+        isl.on_hit('vault', 'fold\tWeb')
+        self.assertNotIn('Web', isl.vl_fold)
+
+    def test_claves_buscar_aplana_y_muestra_la_ruta_completa(self):
+        isl = self._claves_listas(('Web/Gmail', 'Banco'))
+        isl.vl_filter = 'gmail'
+        self.assertEqual(isl.vault_items(), [('e', 'Web/Gmail')])
+
+    def test_claves_mas_en_un_proyecto_abre_el_asistente_con_su_grupo(self):
+        isl = self._claves_listas()
+        isl.vault_open_form = mock.Mock()
+        isl.on_hit('vault', 'add\tWeb')
+        self.assertEqual(isl.vault_open_form.call_args.args[1]['title'], 'Web/')
+
+    def test_claves_el_ojo_muestra_la_contrasena_un_rato_y_se_esconde(self):
+        isl = self._claves_listas(('Web/Gmail',))
+        isl.vault_job = lambda work, done, msg: (work(), done(''))
+        isl.vl_vault.password.return_value = 'S3creta'
+        isl.on_hit('vault', 'eye\tWeb/Gmail')
+        self.assertEqual(isl.vl_reveal[:2], ('Web/Gmail', 'S3creta'))
+        isl.vl_fold = {'Web'}
+        self.draw()                                           # dibuja con la contraseña a la vista
+        isl.vl_reveal = ('Web/Gmail', 'S3creta', 0)
+        isl.vault_tick(1.0)
+        self.assertIsNone(isl.vl_reveal)
+        isl.vl_reveal = ('Web/Gmail', 'S3creta', 1e12)
+        isl.on_hit('vault', 'close')
+        self.assertIsNone(isl.vl_reveal)
+
+    def test_claves_se_dibuja_en_todos_los_temas_y_estados(self):
+        isl = self._claves_listas()
+        old = app.themes.current
+        try:
+            for name in app.themes.THEMES:
+                app.themes.use(name)
+                isl.vl_fold = {'Web'}
+                for mode in ('list', 'lock', 'form', 'confirm'):
+                    isl.vl_mode, isl.vl_doomed, isl.vl_msg = mode, 'Banco', 'Aviso de prueba'
+                    isl.vl_form = dict(path='', new=True, step=1, values={}) if mode == 'form' else None
+                    with self.subTest(name, mode=mode):
+                        self.draw()
+        finally:
+            app.themes.use(old)
+
+    def test_claves_bloqueada_solo_deja_cerrar_y_no_dibuja_secretos(self):
+        isl = self._claves_listas(mode='lock')
+        self.draw()
+        self.assertEqual(self.hit('vault'), ['close'])
+
+    def test_claves_borrar_pide_confirmacion_y_una_ruta_ajena_no_hace_nada(self):
+        isl = self._claves_listas()
+        isl.vault_job = mock.Mock()
+        isl.on_hit('vault', 'del\tWeb/Gmail')
+        self.assertEqual((isl.vl_mode, isl.vl_doomed), ('confirm', 'Web/Gmail'))
+        isl.vault_job.assert_not_called()
+        isl.on_hit('vault', 'yes')
+        isl.vault_job.assert_called_once()
+        isl.vl_mode = 'list'
+        isl.on_hit('vault', 'copy\tNo/Existe')
+        self.assertEqual(isl.vault_job.call_count, 1)
+
+    def test_claves_se_abre_desde_mas_cierra_a_los_demas_y_bloquea_al_irse(self):
+        isl = self._claves_listas()
+        isl.vl_open = False
+        with mock.patch('elyares.vault.Vault') as vault_cls:
+            vault_cls.return_value = isl.vl_vault
+            isl.vl_vault = None
+            isl.vault_reload = mock.Mock()
+            isl.toggle_more()
+            isl.on_hit('more', 'vault')
+        self.assertTrue(isl.vl_open)
+        isl.toggle_prefs()
+        self.assertFalse(isl.vl_open)
+        isl.windowed, isl.vl_open = True, False
+        isl.toggle_vault()                                   # en la ventana no hay
+        self.assertFalse(isl.vl_open)
+
+    def test_claves_cerrar_olvida_la_clave(self):
+        isl = self._claves_listas()
+        vl = isl.vl_vault
+        isl.on_hit('vault', 'close')
+        vl.lock.assert_called()
+        self.assertEqual(isl.vl_entries, ())
+
     def _pomodoro_listo(self, status, tasks, root='/r/uno'):
         isl = self.isl
         isl.ensure_tick = mock.Mock()

@@ -11,6 +11,10 @@ hooks:
       hooks:
         - type: command
           command: "$HOME/.local/bin/elyares-guard solo-lectura"
+    - matcher: "Read|Grep|Glob"
+      hooks:
+        - type: command
+          command: "$HOME/.local/bin/elyares-guard solo-lectura"
     - matcher: "Edit|Write"
       hooks:
         - type: command

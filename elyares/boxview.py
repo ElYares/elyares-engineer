@@ -71,8 +71,12 @@ class BoxesView:
         keys.connect('key-pressed', self.on_box_key)
         entry.add_controller(keys)
         click = Gtk.GestureClick()
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)      # antes de que el Gtk.Text de dentro se quede el clic
         click.connect('pressed', lambda *_: self.boxes_type(True))
         entry.add_controller(click)
+        focus = Gtk.EventControllerFocus()                             # y si el foco llega por otro camino, también toma el teclado
+        focus.connect('enter', lambda *_: None if self.box_typing else self.boxes_type(True))
+        entry.add_controller(focus)
         overlay.add_overlay(entry)
         self.box_entry = entry
         self.box_css = Gtk.CssProvider()
@@ -173,7 +177,7 @@ class BoxesView:
         if self.boxes_open:
             if self.chat_open:
                 self.close_chat()
-            self.projects_open = self.prefs_open = self.more_open = self.themes_open = self.gf_open = self.sp_open = self.sv_open = self.us_open = self.pm_open = False
+            self.projects_open = self.prefs_open = self.more_open = self.themes_open = self.gf_open = self.sp_open = self.vl_open = self.sv_open = self.us_open = self.pm_open = False
             self.box_unfolded, self.box_pending = set(), {}
             self.box_scroll, self.box_filter = 0, ''
             if self.box_entry is not None:

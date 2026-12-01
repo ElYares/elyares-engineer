@@ -11,6 +11,10 @@ hooks:
       hooks:
         - type: command
           command: "$HOME/.local/bin/elyares-guard pruebas"
+    - matcher: "Read|Grep|Glob"
+      hooks:
+        - type: command
+          command: "$HOME/.local/bin/elyares-guard pruebas"
     - matcher: "Edit|Write"
       hooks:
         - type: command
