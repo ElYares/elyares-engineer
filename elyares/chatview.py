@@ -1098,7 +1098,7 @@ class ChatView:
 
     def on_chat_scroll(self, _ctrl, _dx, dy):
         if not (self.chat_open and self.target() == 'chat'):
-            return False
+            return self.wheel_tab(dy)       # fuera del chat, la rueda cambia de sesión en el tablero
         self.chat_scroll = max(0.0, self.chat_scroll - dy * CHAT_SCROLL)
         self.ensure_tick()
         return True

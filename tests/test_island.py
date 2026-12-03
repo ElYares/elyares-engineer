@@ -562,6 +562,87 @@ class Sonidos(IslandCase):
         self.chime('permission', sounds=True).assert_not_called()
 
 
+class RuedaDeSesiones(IslandCase):
+    """La rueda sobre el tablero cambia de sesión."""
+
+    def setUp(self):
+        super().setUp()
+        self.isl.target = lambda: 'board'
+        self.isl.tabs = lambda: [mock.Mock(sid='a'), mock.Mock(sid='b'), mock.Mock(sid='c')]
+        self.isl.tab_session = lambda: mock.Mock(sid=self.isl.tab or 'a')
+        self.isl.refresh = mock.Mock()
+        self.isl.tab = 'a'
+
+    def test_hacia_abajo_va_a_la_que_sigue_y_hacia_arriba_a_la_anterior(self):
+        self.assertTrue(self.isl.wheel_tab(1))
+        self.assertEqual(self.isl.tab, 'b')
+        self.isl._wheel_at = -9.0
+        self.isl.wheel_tab(-1)
+        self.assertEqual(self.isl.tab, 'a')
+        self.isl._wheel_at = -9.0
+        self.isl.wheel_tab(-1)
+        self.assertEqual(self.isl.tab, 'c')                 # da la vuelta
+
+    def test_una_rueda_rapida_no_salta_varias(self):
+        self.isl.wheel_tab(1)
+        self.isl.wheel_tab(1)
+        self.isl.wheel_tab(1)
+        self.assertEqual(self.isl.tab, 'b')
+
+    def test_con_una_sola_sesion_o_fuera_del_tablero_no_hace_nada(self):
+        self.isl.tabs = lambda: [mock.Mock(sid='a')]
+        self.assertFalse(self.isl.wheel_tab(1))
+        self.isl.tabs = lambda: [mock.Mock(sid='a'), mock.Mock(sid='b')]
+        self.isl.target = lambda: 'peek'
+        self.assertFalse(self.isl.wheel_tab(1))
+        self.assertEqual(self.isl.tab, 'a')
+
+
+class Deslizar(IslandCase):
+    """Deslizar con el botón izquierdo: abajo abre la isla, arriba la cierra."""
+
+    def setUp(self):
+        super().setUp()
+        self.isl.expand, self.isl.collapse = mock.Mock(), mock.Mock()
+        self.g = mock.Mock()
+        self.isl.swipe = True
+
+    def test_hacia_abajo_abre(self):
+        self.isl.on_swipe(self.g, 3, 40)
+        self.isl.expand.assert_called_once()
+        self.g.set_state.assert_called_once_with(app.Gtk.EventSequenceState.CLAIMED)
+
+    def test_hacia_arriba_cierra(self):
+        self.isl.on_swipe(self.g, -2, -40)
+        self.isl.collapse.assert_called_once()
+
+    def test_hacia_arriba_cierra_aunque_el_ratón_siga_encima_hasta_que_salga(self):
+        self.isl.settings['pinned'] = False
+        self.isl.hover = True
+        self.isl.on_swipe(self.g, 0, -40)
+        self.assertFalse(self.isl.hover)
+        self.isl.hover_later(True)                      # el ratón sigue encima: no se reabre
+        self.assertFalse(self.isl.hover)
+        self.isl.hover_later(False)                     # sale
+        self.assertFalse(self.isl.swipe_shut)
+
+    def test_poco_movimiento_sigue_siendo_un_clic(self):
+        self.isl.on_swipe(self.g, 2, 10)
+        self.isl.expand.assert_not_called()
+        self.g.set_state.assert_not_called()
+        self.assertTrue(self.isl.swipe)
+
+    def test_de_lado_o_en_diagonal_suelta_el_gesto(self):
+        self.isl.on_swipe(self.g, 40, 5)
+        self.g.set_state.assert_called_once_with(app.Gtk.EventSequenceState.DENIED)
+        self.assertFalse(self.isl.swipe)
+        self.isl.swipe = True
+        self.g.reset_mock()
+        self.isl.on_swipe(self.g, 30, 40)                       # diagonal: no es casi vertical
+        self.g.set_state.assert_called_once_with(app.Gtk.EventSequenceState.DENIED)
+        self.isl.expand.assert_not_called()
+
+
 class Tablero(Dibujo):
     """Abierta a mano: una pestaña por sesión y, dentro, sus cuatro."""
 
