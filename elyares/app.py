@@ -222,9 +222,16 @@ CONTEXT_SHOW = 1     # % de contexto desde el que se muestra junto a la sesión:
 BUTTON_H, BUTTON_W, BUTTON_GAP = 26, 84, 8
 ALLOW_BG, ALLOW_FG = (.95, .96, 1), (5 / 255, 6 / 255, 8 / 255)
 DENY_BG, DENY_FG = (1, 1, 1), (.95, .96, 1)
-SPRING_K, SPRING_C = 220.0, 22.0   # rigidez y amortiguación: rebota un poquito
+SPRING_K, SPRING_C = 220.0, 22.0   # rigidez y amortiguación: rebota un poquito (al abrir)
+CLOSE_K, CLOSE_C = 420.0, 41.0     # al cerrar: amortiguación crítica (2·√K), sin rebote y más corto
+STAGGER_S, ENTER_S = 0.05, 0.16    # las tarjetas del tablero entran una tras otra: retraso entre ellas y lo que dura cada una (s)
+FADE_S = 0.18                      # el fundido al cambiar de vista (s)
+FLASH_S = 1.4                      # el destello verde al terminar un turno (s)
+SHAKE_S, SHAKE_PX = 0.6, 4.0       # la sacudida de un permiso nuevo: duración (s) y amplitud (px)
+HOVER_IN, HOVER_OUT = 0.12, 0.40   # s: el ratón debe quedarse para abrir, y salir un rato para cerrar
 LOOK_EVERY = 1 / 15                # frecuencia con la que se pregunta el cursor
 REDUCED_FPS = 2                    # con «Movimiento reducido»: lo justo para que lo nuevo se vea
+QUIET_EVERY = 6                    # en reposo total, un cuadro de cada 6 del paso lento (12 → 2 fps)
 IDLE_FPS = 12                      # asomada y quieta: ~3% de CPU en vez de ~8% a 30
 KEY_OPEN_SECS = 6                  # abierta con el teclado: se cierra sola
 ASK_GUARD_SECS = .6                # un permiso recién salido no se contesta con el teclado
@@ -260,6 +267,9 @@ def rgb(color):
 
 
 class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitflowview.GitFlowView, themeview.ThemesView, spotifyview.SpotifyView, serversview.ServersView, vaultview.VaultView, usageview.UsageView, pomodoroview.PomodoroView, pomoisland.PomoIslandView, moreview.MoreView, prefsview.PrefsView, workflowview.WorkflowView, windowview.WindowView):
+    _fade_mode, fade_since = '', -9.0       # para el fundido entre vistas
+    _edge_state, edge_since = '', -9.0     # para el color del filo (ámbar al esperar, destello al terminar)
+    _ask_prev, ask_since = False, -9.0   # para la sacudida de un permiso nuevo
     _pills_need = (None, 0)             # (con qué letra se midió, ancho): lo que pide el pie de pastillas
 
     def __init__(self, app):
@@ -376,8 +386,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         da.set_content_height(WIN_H)
         da.set_draw_func(self.draw)
         motion = Gtk.EventControllerMotion()
-        motion.connect('enter', lambda *_: self.set_hover(True))
-        motion.connect('leave', lambda *_: self.set_hover(False))
+        motion.connect('enter', lambda *_: self.hover_later(True))
+        motion.connect('leave', lambda *_: self.hover_later(False))
         motion.connect('motion', self.on_motion)
         da.add_controller(motion)
         click = Gtk.GestureClick()
@@ -1402,6 +1412,21 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             w = PREVIEW_W
         return w, h + more
 
+    def hover_later(self, value):
+        """Pausa del ratón: abre tras HOVER_IN encima y cierra tras HOVER_OUT fuera.
+        Rozarla de paso no la abre; salir un instante no la cierra."""
+        if getattr(self, 'hover_id', 0):
+            GLib.source_remove(self.hover_id)
+            self.hover_id = 0
+        if value == self.hover or self.windowed:
+            self.set_hover(value)
+            return
+        def fire():
+            self.hover_id = 0
+            self.set_hover(value)
+            return False
+        self.hover_id = GLib.timeout_add(int((HOVER_IN if value else HOVER_OUT) * 1000), fire)
+
     def set_hover(self, value):
         self.hover = value
         self.kb_sync()
@@ -1636,9 +1661,11 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         tw, th = self.goal()
         if self.windowed:
             self.w, self.h, self.vw, self.vh = tw, th, 0.0, 0.0     # sin rebote: la ventana no es una isla que se asoma
+        closing = tw <= self.w and th <= self.h and (tw < self.w - 0.5 or th < self.h - 0.5)
+        k, c = (CLOSE_K, CLOSE_C) if closing else (SPRING_K, SPRING_C)
         for pos, vel, goal in (('w', 'vw', tw), ('h', 'vh', th)):
             x, v = getattr(self, pos), getattr(self, vel)
-            v += (SPRING_K * (goal - x) - SPRING_C * v) * dt
+            v += (k * (goal - x) - c * v) * dt
             setattr(self, vel, v)
             setattr(self, pos, x + v * dt)
         settled = (abs(tw - self.w) < 0.5 and abs(th - self.h) < 0.5
@@ -1659,7 +1686,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
 
         widget.queue_draw()
         # Una burbuja a medio irse sigue pidiendo cuadros hasta que termina.
-        if settled and not self.hover and not self.override and not self.tip_pop and not self.boxes_busy() and not self.gitflow_busy() and not self.spotify_busy() and not self.usage_busy() and not self.pomodoro_busy():
+        if settled and not self.fading() and not self.shaking() and not self.flashing() and not self.hover and not self.override and not self.tip_pop and not self.boxes_busy() and not self.gitflow_busy() and not self.spotify_busy() and not self.usage_busy() and not self.pomodoro_busy():
             # Quieta: escondida no dibuja nada y asomada basta con IDLE_FPS. El
             # reloj de GTK despierta al proceso 60 veces por segundo aunque no
             # haya nada que redibujar.
@@ -1679,10 +1706,25 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.blink_until = 0 if self.motion_reduced() else now + 0.13
             self.next_blink = now + 2 + random.random() * 3.5
         self.update_look(now)
-        self.da.queue_draw()
+        if self.slow_due(now):
+            self.da.queue_draw()
         if self.windowed and self.window_panels_stale():
             self.window_fit(self.h, 0)      # algo cambió la vista sin despertar el tick
         return GLib.SOURCE_CONTINUE
+
+    _slow_n, _slow_look = 0, (0.0, 0.0)
+
+    def slow_due(self, now):
+        """¿Hay algo que redibujar en este paso lento? Quieta y en reposo (sin parpadeo, sin que
+        la mirada se mueva, sin permiso), solo un cuadro de cada QUIET_EVERY: lo demás repintaría
+        lo mismo. Con algo en movimiento, todos."""
+        self._slow_n += 1
+        look = (self.look[0], self.look[1])
+        moved = abs(look[0] - self._slow_look[0]) + abs(look[1] - self._slow_look[1]) > .004
+        self._slow_look = look
+        quiet = (self.pet_state == 'idle' and not self.override and not self.view.ask
+                 and not moved and now > self.blink_until + .2 and not self.tip and not self.tip_pop)
+        return not quiet or self._slow_n % QUIET_EVERY == 0
 
     cursor_seen = None
     cursor_thread = None
@@ -1745,7 +1787,26 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             room = self.da.get_height()
             return 0, width, max(h, room) if isinstance(room, (int, float)) else h
         w = clamp(self.w, 0, width)
-        return (width - w) / 2, w, h
+        return (width - w) / 2 + self.shake_dx(), w, h
+
+    def shake_dx(self):
+        """Al llegar un permiso la isla se sacude de lado a lado y se aquieta en SHAKE_S."""
+        now = time.monotonic()
+        ask = bool(self.view.ask)
+        if ask and not self._ask_prev:
+            self.ask_since = now
+        self._ask_prev = ask
+        age = now - self.ask_since
+        if not ask or age >= SHAKE_S or self.motion_reduced():
+            return 0.0
+        return SHAKE_PX * (1 - age / SHAKE_S) * math.sin(age * 42)
+
+    def flashing(self):
+        state = self.view.key[1] if len(self.view.key) > 1 else ''
+        return state == 'done' and time.monotonic() - self.edge_since < FLASH_S and not self.motion_reduced()
+
+    def shaking(self):
+        return bool(self.view.ask) and time.monotonic() - self.ask_since < SHAKE_S and not self.motion_reduced()
 
     def glass_pct(self):
         """La opacidad del vidrio de la isla, en %: el ajuste, o la de siempre si no es un número."""
@@ -1774,6 +1835,51 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         # tampoco: queda solo la transparencia, con el desenfoque de Hyprland.
         return cr.copy_path() if glass and self.settings['glass_fx'] and not self.windowed else None
 
+    def stroke_edge(self, cr, edge):
+        """El filo claro del vidrio, que además dice la urgencia: con un permiso esperando, un
+        halo rojo que respira; esperando tu respuesta, ámbar fijo; al terminar, un destello verde
+        que se apaga. Con movimiento reducido el halo no respira y el destello no se apaga."""
+        if not edge:
+            return
+        cr.append_path(edge)
+        now = time.monotonic()
+        state = self.view.key[1] if len(self.view.key) > 1 else ''
+        if state != self._edge_state:
+            self._edge_state, self.edge_since = state, now
+        age, calm = now - self.edge_since, self.motion_reduced()
+        if self.view.ask:
+            pulse = .5 if calm else .5 + .5 * math.sin(now * 2.6)
+            cr.set_source_rgba(*mascot.rgba('red')[:3], .45 + .35 * pulse)
+            cr.set_line_width(2)
+        elif state == 'waiting':
+            cr.set_source_rgba(*mascot.rgba('yellow')[:3], .55)
+            cr.set_line_width(1.6)
+        elif state == 'done' and (calm or age < FLASH_S):
+            fade = 1.0 if calm else 1 - age / FLASH_S
+            cr.set_source_rgba(*mascot.rgba('green')[:3], GLASS_EDGE + .6 * fade)
+            cr.set_line_width(1 + fade)
+        else:
+            cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
+            cr.set_line_width(1)
+        cr.stroke()
+
+    def view_fade(self, mode, now):
+        """0→1 durante FADE_S cuando cambia la vista (tablero → chat, Más → Ajustes…): la nueva
+        entra con un fundido en vez de aparecer de golpe. Sin fundido con movimiento reducido ni en la ventana."""
+        if mode != self._fade_mode:
+            self._fade_mode, self.fade_since = mode, now
+        if self.windowed or self.motion_reduced():
+            return 1.0
+        return clamp((now - self.fade_since) / FADE_S)
+
+    def fade_end(self, cr, fade):
+        if fade < 1:
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(fade * fade * (3 - 2 * fade))    # suavizado: lento al principio y al final
+
+    def fading(self):
+        return not self.windowed and not self.motion_reduced() and time.monotonic() - self.fade_since < FADE_S + FADE_S / 2 + 8 * STAGGER_S + ENTER_S
+
     def draw(self, _da, cr, width, _height):
         cr.set_operator(cairo.OPERATOR_SOURCE)
         # En la ventana sin vidrio no hay nada detrás que se vea: el fondo es el
@@ -1800,6 +1906,9 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
 
         now = time.monotonic()
         mode = self.target()
+        fade = self.view_fade(mode, now)
+        if fade < 1:
+            cr.push_group()             # la vista nueva entra con un fundido: se dibuja aparte y se pega con alfa
         pills = self.pills_h(mode)
         prev = self.preview_h(mode)
         card = self.card_h(mode)
@@ -1807,33 +1916,24 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.tip = self.card_span = self.chat_box = None
         if mode == 'chat':
             self.draw_chat(cr, x0, w, h, clamp((w - 420) / 120) * clamp((h - 300) / 200), now)
+            self.fade_end(cr, fade)
             cr.restore()
-            if edge:
-                cr.append_path(edge)
-                cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-                cr.set_line_width(1)
-                cr.stroke()
+            self.stroke_edge(cr, edge)
             self.chat_place(h)
             return
         if mode == 'projects':
             self.draw_projects(cr, x0, w, h, clamp((w - 420) / 120) * clamp((h - 90) / 60))
+            self.fade_end(cr, fade)
             cr.restore()
-            if edge:
-                cr.append_path(edge)
-                cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-                cr.set_line_width(1)
-                cr.stroke()
+            self.stroke_edge(cr, edge)
             self.chat_place(h)
             return
         if mode in ('more', 'prefs', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro'):
             {'more': self.draw_more, 'prefs': self.draw_prefs, 'boxes': self.draw_boxes, 'themes': self.draw_themes,
              'gitflow': self.draw_gitflow, 'spotify': self.draw_spotify, 'servers': self.draw_servers, 'vault': self.draw_vault, 'usage': self.draw_usage, 'pomodoro': self.draw_pomodoro}[mode](cr, x0, w, h, clamp((w - 380) / 80) * clamp((h - 90) / 60))
+            self.fade_end(cr, fade)
             cr.restore()
-            if edge:
-                cr.append_path(edge)
-                cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-                cr.set_line_width(1)
-                cr.stroke()
+            self.stroke_edge(cr, edge)
             self.chat_place(h)
             return
         if mode == 'board':
@@ -1862,14 +1962,10 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.draw_rows(cr, x0, w, head, below, rows, ALERT_ROWS if mode == 'board' else MAX_ROWS)
         if pills and full_h > head:
             self.draw_pills(cr, x0, w, full_h, below)
+        self.fade_end(cr, fade)
         cr.restore()
         self.chat_place(h)              # la caja del mini chat, si un desglose dejó su sitio
-        if edge:
-            # El filo claro es lo que hace que el fondo translúcido se lea como vidrio.
-            cr.append_path(edge)
-            cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-            cr.set_line_width(1)
-            cr.stroke()
+        self.stroke_edge(cr, edge)      # el filo claro es lo que hace que el fondo translúcido se lea como vidrio
         if self.tip or self.tip_pop:
             self.draw_tip(cr, width, full_h, now)
 
@@ -2076,6 +2172,14 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             labels[s.sid] = label if seen[label] == 1 else f'{label} {seen[label]}'
         return labels
 
+    def enter(self, i, now):
+        """Cuánto ha entrado la tarjeta número `i` al abrirse el tablero: una tras otra, cada una
+        STAGGER_S después de la anterior. Sin escalonado con movimiento reducido ni en la ventana."""
+        if self.windowed or self.motion_reduced():
+            return 1.0
+        t = clamp((now - self.fade_since - FADE_S / 2 - i * STAGGER_S) / ENTER_S)
+        return t * t * (3 - 2 * t)
+
     def draw_board(self, cr, x0, w, body, alpha, now):
         """El tablero: las pestañas y, de la sesión elegida, su familia. Los
         que trabajan van al frente y los libres a la banca; con todos
@@ -2098,12 +2202,12 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             ch = (body - BOARD_GAP) / 2 if rows == 2 else body
             for i, member in enumerate(team):
                 self.draw_member(cr, s, member, left + (i % cols) * (cw + BOARD_GAP),
-                                 top + (i // cols) * (ch + BOARD_GAP), cw, ch, alpha, now)
+                                 top + (i // cols) * (ch + BOARD_GAP), cw, ch, alpha * self.enter(i, now), now)
             return
         stage = width - BENCH_W - BOARD_GAP
         cw = (stage - (len(front) - 1) * BOARD_GAP) / len(front)
         for i, member in enumerate(front):
-            self.draw_member(cr, s, member, left + i * (cw + BOARD_GAP), top, cw, body, alpha, now)
+            self.draw_member(cr, s, member, left + i * (cw + BOARD_GAP), top, cw, body, alpha * self.enter(i, now), now)
         self.draw_bench(cr, s, [m for m in team if not m.busy], left + stage + BOARD_GAP, top,
                         BENCH_W, body, alpha)
 

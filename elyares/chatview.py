@@ -91,6 +91,7 @@ from gi.repository import Gtk4LayerShell as LayerShell
 from . import chat, fonts, mascot, paint, pomodoro, projects, settings, state, store, themes
 
 CHAT_W, CHAT_H = 600, 620     # el panel: ancho de la isla con vista previa, y alto
+STREAM_EVERY = 0.066          # entre una vista rehecha y la siguiente mientras Claude escribe (~15 por segundo)
 CHAT_PAD = 16                 # margen por dentro
 CHAT_HEAD = 50                # la cabecera: mascota, título y cómo va
 CHAT_FACE = 34                # la mascota de la cabecera
@@ -727,6 +728,8 @@ class ChatView:
 
     # ── lo que llega de Claude ──────────────────────────────────────────────
 
+    _stream_at = 0.0
+
     def on_chat(self, event, c=None):
         c = c or self.chat
         if c is None:
@@ -758,7 +761,14 @@ class ChatView:
             self.log(f'chat {c.name} · {c.project}: {"aviso de respuesta" if not why else "sin aviso, " + why}')
             if not why:
                 self.chat_notice(c)
-        if event.get('type') != 'stream_event':
+        if event.get('type') == 'stream_event':
+            # Cada token trae un evento: rehacer la vista y guardar el modelo por cada uno
+            # tenía a la isla al 60 % de un núcleo. El texto ya está en `c`; se pinta a ~15 fps.
+            now = time.monotonic()
+            if now - self._stream_at < STREAM_EVERY:
+                return GLib.SOURCE_REMOVE       # el paso lento (12 fps) pinta lo que falte
+            self._stream_at = now
+        else:
             self.chat_save()
         self.refresh()
         self.ensure_tick()
