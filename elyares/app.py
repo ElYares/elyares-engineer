@@ -231,6 +231,7 @@ SHAKE_S, SHAKE_PX = 0.6, 4.0       # la sacudida de un permiso nuevo: duración 
 HOVER_IN, HOVER_OUT = 0.12, 0.40   # s: el ratón debe quedarse para abrir, y salir un rato para cerrar
 LOOK_EVERY = 1 / 15                # frecuencia con la que se pregunta el cursor
 REDUCED_FPS = 2                    # con «Movimiento reducido»: lo justo para que lo nuevo se vea
+QUIET_EVERY = 6                    # en reposo total, un cuadro de cada 6 del paso lento (12 → 2 fps)
 IDLE_FPS = 12                      # asomada y quieta: ~3% de CPU en vez de ~8% a 30
 KEY_OPEN_SECS = 6                  # abierta con el teclado: se cierra sola
 ASK_GUARD_SECS = .6                # un permiso recién salido no se contesta con el teclado
@@ -1705,10 +1706,25 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.blink_until = 0 if self.motion_reduced() else now + 0.13
             self.next_blink = now + 2 + random.random() * 3.5
         self.update_look(now)
-        self.da.queue_draw()
+        if self.slow_due(now):
+            self.da.queue_draw()
         if self.windowed and self.window_panels_stale():
             self.window_fit(self.h, 0)      # algo cambió la vista sin despertar el tick
         return GLib.SOURCE_CONTINUE
+
+    _slow_n, _slow_look = 0, (0.0, 0.0)
+
+    def slow_due(self, now):
+        """¿Hay algo que redibujar en este paso lento? Quieta y en reposo (sin parpadeo, sin que
+        la mirada se mueva, sin permiso), solo un cuadro de cada QUIET_EVERY: lo demás repintaría
+        lo mismo. Con algo en movimiento, todos."""
+        self._slow_n += 1
+        look = (self.look[0], self.look[1])
+        moved = abs(look[0] - self._slow_look[0]) + abs(look[1] - self._slow_look[1]) > .004
+        self._slow_look = look
+        quiet = (self.pet_state == 'idle' and not self.override and not self.view.ask
+                 and not moved and now > self.blink_until + .2 and not self.tip and not self.tip_pop)
+        return not quiet or self._slow_n % QUIET_EVERY == 0
 
     cursor_seen = None
     cursor_thread = None
