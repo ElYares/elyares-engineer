@@ -35,7 +35,7 @@ if [ -e "$unit_dir/$old.service" ] || [ -L "$bin_dir/$old" ] || [ -d "$old_conf"
 fi
 
 mkdir -p "$bin_dir" "$unit_dir"
-for f in elyares-engineer elyares-hook elyares-ctl elyares-demo elyares-statusline; do
+for f in elyares-engineer elyares-hook elyares-ctl elyares-demo elyares-sonido elyares-statusline; do
   ln -sfn "$here/bin/$f" "$bin_dir/$f"
 done
 # Copia y no enlace: systemctl enable trata distinto a las units enlazadas.

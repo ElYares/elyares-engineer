@@ -534,6 +534,34 @@ class RayaDeContexto(Dibujo):
         self.assertTrue(0 < self.isl.ctx_line < 80)
 
 
+class Sonidos(IslandCase):
+    """El sonido de un permiso o de un turno que termina: apagado de fábrica."""
+
+    def chime(self, pet, **settings):
+        self.isl.settings.update(settings)
+        with mock.patch('elyares.sound.play') as play:
+            self.isl.chime(pet)
+        return play
+
+    def test_apagado_no_suena(self):
+        self.isl.dnd = False
+        self.chime('permission', sounds=False).assert_not_called()
+
+    def test_encendido_suena_con_permiso_y_al_terminar(self):
+        self.isl.dnd = False
+        self.chime('permission', sounds=True).assert_called_once_with('permission')
+        self.chime('done', sounds=True).assert_called_once_with('done')
+        self.chime('annoyed', sounds=True).assert_called_once_with('annoyed')
+
+    def test_trabajando_no_suena(self):
+        self.isl.dnd = False
+        self.chime('working', sounds=True).assert_not_called()
+
+    def test_no_molestar_lo_calla(self):
+        self.isl.dnd = True
+        self.chime('permission', sounds=True).assert_not_called()
+
+
 class Tablero(Dibujo):
     """Abierta a mano: una pestaña por sesión y, dentro, sus cuatro."""
 
