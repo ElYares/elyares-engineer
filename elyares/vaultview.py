@@ -106,10 +106,7 @@ class VaultView:
         """El campo toma el teclado (solo al pulsarlo) o lo suelta."""
         self.vl_typing = bool(on) and self.vl_open
         self.vl_keyed = time.monotonic()
-        win = getattr(self, 'win', None)
-        if win is not None:
-            LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND if self.vl_typing
-                                         else LayerShell.KeyboardMode.NONE)
+        self.kb_sync()
         if self.vl_typing and self.vl_entry is not None:
             self.vl_entry.grab_focus()
         self.ensure_tick()

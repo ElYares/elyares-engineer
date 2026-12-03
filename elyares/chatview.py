@@ -495,12 +495,32 @@ class ChatView:
             self.chat_type(True)
         self.ensure_tick()
 
+    def kb_sync(self):
+        """Pide el teclado a Hyprland cuando hace falta: mientras se escribe en
+        algo, y también con el ratón encima de la isla si hay un campo a la vista.
+        Sin esto el primer clic solo pedía el teclado y había que darlo dos veces."""
+        win = getattr(self, 'win', None)
+        if win is None or self.windowed:
+            return                      # la ventana de la app tiene el teclado de una app normal
+        field = self.chat_open or self.boxes_open or self.vl_open
+        want = (self.chat_typing or self.box_typing or self.vl_typing
+                or (getattr(self, 'hover', False) and field))
+        if want == getattr(self, 'kb_on', None):
+            return
+        self.kb_on = want
+        LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND if want
+                                     else LayerShell.KeyboardMode.NONE)
+
     def on_focus_change(self, win, _pspec):
         """El teclado se fue a otra ventana (un clic en la terminal de abajo):
-        la isla deja de creer que se está escribiendo en ella."""
+        la isla deja de creer que se está escribiendo en ella. Y al revés: si lo
+        recibe con el chat a la vista, el campo del chat ya está listo para teclear."""
         active = win.is_active()
         if getattr(self, 'was_active', False) and not active and self.chat_typing:
             self.chat_type(False)
+        elif (active and not getattr(self, 'was_active', False) and not self.chat_typing
+              and self.chat_open and not self.boxes_open and not self.vl_open):
+            self.chat_type(True)
         self.was_active = active
 
     def close_chat(self):
@@ -535,10 +555,7 @@ class ChatView:
         """Toma el teclado para escribir, o lo suelta."""
         self.chat_typing = bool(on) and (self.chat_open or self.briefing() is not None)
         self.chat_keyed = time.monotonic()
-        win = getattr(self, 'win', None)
-        if win is not None:
-            LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND if self.chat_typing
-                                         else LayerShell.KeyboardMode.NONE)
+        self.kb_sync()
         if self.chat_typing and self.entry is not None:
             self.entry_box.set_visible(True)
             self.entry.grab_focus()
@@ -547,6 +564,7 @@ class ChatView:
     def chat_tick(self, now):
         """Cada segundo: suelta el teclado si hace rato que no se teclea,
         duerme las conversaciones que no se usan y las guarda si cambiaron."""
+        self.kb_sync()                  # un panel que se abre con el ratón encima también pide el teclado
         # En la ventana el teclado es el de una app normal: lo suelta el foco, no el reloj.
         if self.chat_typing and not self.windowed and now - self.chat_keyed > CHAT_IDLE_SECS:
             if self.chat_open:
