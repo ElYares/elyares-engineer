@@ -515,6 +515,25 @@ class FiloDeEstado(Dibujo):
                 self.isl.stroke_edge(self.cr, path)
 
 
+class RayaDeContexto(Dibujo):
+    """La raya fina de la isla compacta: lo lleno que va el contexto."""
+
+    def test_se_dibuja_con_cada_aviso_de_color_y_sin_sesion(self):
+        for pct in (0.0, 30.0, 55.0, 75.0, 95.0, 140.0):
+            with self.subTest(pct=pct):
+                self.isl.ctx_line = pct
+                self.isl.view = mock.Mock(session=mock.Mock(context=pct))
+                self.isl.draw_context_line(self.cr, 0, 300, 40, 1.0)
+        self.isl.view = mock.Mock(session=None)
+        self.isl.draw_context_line(self.cr, 0, 300, 40, 1.0)
+
+    def test_avanza_hacia_el_contexto_sin_saltar(self):
+        self.isl.ctx_line = 0.0
+        self.isl.view = mock.Mock(session=mock.Mock(context=80.0))
+        self.isl.draw_context_line(self.cr, 0, 300, 40, 1.0)
+        self.assertTrue(0 < self.isl.ctx_line < 80)
+
+
 class Tablero(Dibujo):
     """Abierta a mano: una pestaña por sesión y, dentro, sus cuatro."""
 

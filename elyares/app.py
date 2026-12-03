@@ -224,9 +224,9 @@ ALLOW_BG, ALLOW_FG = (.95, .96, 1), (5 / 255, 6 / 255, 8 / 255)
 DENY_BG, DENY_FG = (1, 1, 1), (.95, .96, 1)
 SPRING_K, SPRING_C = 220.0, 22.0   # rigidez y amortiguación: rebota un poquito (al abrir)
 CLOSE_K, CLOSE_C = 420.0, 41.0     # al cerrar: amortiguación crítica (2·√K), sin rebote y más corto
-STAGGER_S, ENTER_S = 0.05, 0.16    # las tarjetas del tablero entran una tras otra: retraso entre ellas y lo que dura cada una (s)
-FADE_S = 0.18                      # el fundido al cambiar de vista (s)
-FLASH_S = 1.4                      # el destello verde al terminar un turno (s)
+STAGGER_S, ENTER_S = 0.09, 0.26    # las tarjetas del tablero entran una tras otra: retraso entre ellas y lo que dura cada una (s)
+FADE_S = 0.30                      # el fundido al cambiar de vista (s)
+FLASH_S = 2.2                      # el destello verde al terminar un turno (s)
 SHAKE_S, SHAKE_PX = 0.6, 4.0       # la sacudida de un permiso nuevo: duración (s) y amplitud (px)
 HOVER_IN, HOVER_OUT = 0.12, 0.40   # s: el ratón debe quedarse para abrir, y salir un rato para cerrar
 LOOK_EVERY = 1 / 15                # frecuencia con la que se pregunta el cursor
@@ -267,6 +267,7 @@ def rgb(color):
 
 
 class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitflowview.GitFlowView, themeview.ThemesView, spotifyview.SpotifyView, serversview.ServersView, vaultview.VaultView, usageview.UsageView, pomodoroview.PomodoroView, pomoisland.PomoIslandView, moreview.MoreView, prefsview.PrefsView, workflowview.WorkflowView, windowview.WindowView):
+    ctx_line = 0.0                         # el % de contexto que va dibujando la raya de la isla compacta
     _fade_mode, fade_since = '', -9.0       # para el fundido entre vistas
     _edge_state, edge_since = '', -9.0     # para el color del filo (ámbar al esperar, destello al terminar)
     _ask_prev, ask_since = False, -9.0   # para la sacudida de un permiso nuevo
@@ -2011,6 +2012,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 self.draw_minis(cr, x0, w, h, pet_alpha * clamp((w - SIZES['peek'][0]) / 20))
             if mode in ('petit', 'peek'):
                 self.draw_reply_count(cr, x0, w, pet_alpha)
+                self.draw_context_line(cr, x0, w, h, pet_alpha)
         elif mode == 'hidden':
             self.draw_reply_count(cr, x0, w, 1.0, h)
 
@@ -2047,6 +2049,28 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         if ask_alpha > 0 and text_alpha > 0:
             self.draw_buttons(cr, x0 + w - 18, full_h - 14, ask_alpha * text_alpha)
         return full_h, head, text_alpha
+
+    def draw_context_line(self, cr, x0, w, h, alpha):
+        """Con la isla compacta, una raya fina abajo con lo lleno que va el contexto de la sesión
+        que se muestra: avanza suave y toma el color de aviso (verde, ámbar, rojo) según el %."""
+        best = self.view.session
+        pct = best.context if best and best.context >= CONTEXT_SHOW else 0.0
+        self.ctx_line += (pct - self.ctx_line) * (1.0 if self.motion_reduced() else .12)
+        if self.ctx_line < .5 or alpha <= 0:
+            return
+        left, right, y = x0 + 16, x0 + w - 16, h - 4
+        if right - left < 20:
+            return
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_width(2)
+        cr.move_to(left, y)
+        cr.line_to(right, y)
+        cr.set_source_rgba(*themes.glow(), .10 * alpha)
+        cr.stroke()
+        cr.move_to(left, y)
+        cr.line_to(left + (right - left) * min(self.ctx_line, 100) / 100, y)
+        cr.set_source_rgba(*rgb(self.colors[paint.context_role(self.ctx_line)]), .85 * alpha)
+        cr.stroke()
 
     def draw_reply_count(self, cr, x0, w, alpha, strip=0):
         """Cuántas respuestas de agentes esperan, para cuando el tablero no se
