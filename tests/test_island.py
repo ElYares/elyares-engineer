@@ -503,6 +503,18 @@ class Dibujo(IslandCase):
         return [key for k, key, *_ in self.isl.hits if k == kind]
 
 
+class FiloDeEstado(Dibujo):
+    """El filo de la isla dice el estado: un error aquí deja la isla en blanco."""
+
+    def test_el_filo_se_dibuja_en_cada_estado(self):
+        self.cr.rectangle(0, 0, 10, 10)
+        path = self.cr.copy_path()
+        for ask, state in ((True, 'permission'), (False, 'waiting'), (False, 'done'), (False, 'working')):
+            with self.subTest(state=state):
+                self.isl.view = mock.Mock(ask=ask, key=('s', state, ask))
+                self.isl.stroke_edge(self.cr, path)
+
+
 class Tablero(Dibujo):
     """Abierta a mano: una pestaña por sesión y, dentro, sus cuatro."""
 
