@@ -435,6 +435,20 @@ class Chat:
         return self._write({'type': 'control_response',
                             'response': {'subtype': 'success', 'request_id': ask['id'], 'response': decision}})
 
+    def doubt_questions(self, text):
+        """El usuario no elige: tiene una duda sobre la pregunta u opciones.
+        Se devuelve a Claude como una negativa con la duda, para que la responda
+        y vuelva a preguntar."""
+        ask, self.asking = self.asking, None
+        if ask is None:
+            return False
+        self._add('note', f'Tu duda: {text}')
+        message = ('El usuario no eligió ninguna opción: tiene una duda sobre la pregunta o las opciones. '
+                   f'Su duda: {text}\nRespóndesela y, cuando quede claro, vuelve a hacerle la pregunta.')
+        return self._write({'type': 'control_response', 'response': {
+            'subtype': 'success', 'request_id': ask['id'],
+            'response': {'behavior': 'deny', 'message': message}}})
+
     def close(self):
         """Cierra el proceso de Claude. La conversación se puede retomar."""
         self.closing = True
