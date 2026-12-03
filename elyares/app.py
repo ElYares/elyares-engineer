@@ -1404,6 +1404,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
 
     def set_hover(self, value):
         self.hover = value
+        self.kb_sync()
         if not value:
             self.pointer = None
             if not self.windowed:

@@ -100,10 +100,7 @@ class BoxesView:
         """El buscador toma el teclado (solo cuando se le pulsa), o lo suelta."""
         self.box_typing = bool(on) and self.boxes_open
         self.box_keyed = time.monotonic()
-        win = getattr(self, 'win', None)
-        if win is not None:
-            LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND if self.box_typing
-                                         else LayerShell.KeyboardMode.NONE)
+        self.kb_sync()
         if self.box_typing and self.box_entry is not None:
             self.box_entry.grab_focus()
         self.ensure_tick()
