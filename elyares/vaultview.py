@@ -408,7 +408,7 @@ class VaultView:
             self.draw_vault_button(cr, 'No', 'no', left + 100, VL_HEAD + 30, alpha)
             return
         if self.vl_mode == 'form' and self.vl_form:
-            step = self.vl_form['step']
+            step = min(self.vl_form['step'], len(STEPS) - 1)      # al guardar, step ya vale len(STEPS)
             empty = 'generar una' if self.vl_form['new'] else 'dejar la actual'
             label = STEPS[step][1].format(empty=empty)
             self.put(cr, f'Paso {step + 1} de {len(STEPS)}: {label}', FONT, left, VL_HEAD + 2, text, alpha, width=width)
