@@ -84,7 +84,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
 from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
-               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, usage, usageview, vault, vaultview, windowframe, windowview,
+               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, sound, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
 from .state import MAIN_ROLE, Member, Model, elapsed  # noqa: E402
 
@@ -555,11 +555,18 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.pager.check(self.model.sessions, time.monotonic(), self.dnd)
         return GLib.SOURCE_CONTINUE
 
+    def chime(self, pet):
+        """El sonido de un permiso nuevo o de un turno que termina: solo si lo pediste en Ajustes
+        y no con No molestar."""
+        if pet in sound.SOUNDS and self.settings.get('sounds') and not self.dnd:
+            sound.play(pet)
+
     def refresh(self):
         v = self.model.view(pin=self.pin)
         if self.dnd and v.mode != 'hidden' and v.pet != 'permission':
             v.mode, v.pet = 'peek', 'sleep'
         if v.pet != self.pet_state:
+            self.chime(v.pet)
             self.pet_state, self.pet_since = v.pet, time.monotonic()
         if v.title:
             self.title, self.detail = v.title, v.detail

@@ -33,6 +33,7 @@ PREFS_ROWS = (
     ('tech_style', 'Estilo técnico', 'Esquinas rectas, bordes de 1 px y letra monoespaciada.'),
     ('chat_tech', 'Chat técnico', 'Bloques y tablas con borde fino.'),
     ('reduce_motion', 'Movimiento reducido', 'Quieta no parpadea y redibuja a 2 fps.'),
+    ('sounds', 'Sonidos', 'Un aviso al pedir permiso y otro al terminar.'),
     ('tired_eyes', 'Vista cansada', 'Letra más grande y más gruesa.'),
 )
 

@@ -1,0 +1,30 @@
+#!/bin/sh
+# Toca los sonidos del sistema que usa la isla, por número.
+# Uso: elyares-sonido [número]    sin número, lista y pregunta (vacío o q para salir)
+dir=/usr/share/sounds/freedesktop/stereo
+list="dialog-warning window-attention bell dialog-error dialog-information window-question suspend-error
+complete message-new-instant message service-login service-logout trash-empty
+device-added device-removed power-plug power-unplug audio-volume-change screen-capture camera-shutter
+network-connectivity-established network-connectivity-lost
+phone-incoming-call phone-outgoing-busy phone-outgoing-calling alarm-clock-elapsed"
+names=$(echo $list)
+
+show() {
+  i=1
+  for n in $names; do printf '%2d  %s\n' "$i" "$n"; i=$((i + 1)); done
+}
+
+play() {  # play <número>
+  n=$(echo "$names" | tr ' ' '\n' | sed -n "${1}p")
+  if [ -z "$n" ] || ! [ "$1" -ge 1 ] 2>/dev/null; then echo "no hay el número $1"; return 1; fi
+  echo "▶ $1  $n"
+  if command -v pw-play >/dev/null; then pw-play --volume 0.6 "$dir/$n.oga"
+  else canberra-gtk-play -i "$n"; fi
+}
+
+if [ -n "$1" ]; then play "$1"; exit; fi
+show
+while printf '\nnúmero (vacío o q para salir): ' && read -r num; do
+  case "$num" in ''|q|Q) break ;; esac
+  play "$num"
+done
