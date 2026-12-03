@@ -225,6 +225,8 @@ DENY_BG, DENY_FG = (1, 1, 1), (.95, .96, 1)
 SPRING_K, SPRING_C = 220.0, 22.0   # rigidez y amortiguación: rebota un poquito (al abrir)
 CLOSE_K, CLOSE_C = 420.0, 41.0     # al cerrar: amortiguación crítica (2·√K), sin rebote y más corto
 STAGGER_S, ENTER_S = 0.09, 0.26    # las tarjetas del tablero entran una tras otra: retraso entre ellas y lo que dura cada una (s)
+SWIPE_PX = 28                      # lo que hay que deslizar, casi en vertical, para abrir o cerrar la isla
+WHEEL_GAP = 0.25                   # s entre un cambio de sesión con la rueda y el siguiente
 FADE_S = 0.30                      # el fundido al cambiar de vista (s)
 FLASH_S = 2.2                      # el destello verde al terminar un turno (s)
 SHAKE_S, SHAKE_PX = 0.6, 4.0       # la sacudida de un permiso nuevo: duración (s) y amplitud (px)
@@ -267,6 +269,8 @@ def rgb(color):
 
 
 class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitflowview.GitFlowView, themeview.ThemesView, spotifyview.SpotifyView, serversview.ServersView, vaultview.VaultView, usageview.UsageView, pomodoroview.PomodoroView, pomoisland.PomoIslandView, moreview.MoreView, prefsview.PrefsView, workflowview.WorkflowView, windowview.WindowView):
+    _wheel_at = -9.0
+    swipe_shut = False                     # cerrada deslizando hacia arriba: el ratón encima no la reabre
     ctx_line = 0.0                         # el % de contexto que va dibujando la raya de la isla compacta
     _fade_mode, fade_since = '', -9.0       # para el fundido entre vistas
     _edge_state, edge_since = '', -9.0     # para el color del filo (ámbar al esperar, destello al terminar)
@@ -1080,11 +1084,29 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
 
     def next_tab(self):
         """Pasa a la pestaña que sigue, y de la última a la primera."""
+        self.step_tab(1)
+
+    def step_tab(self, delta):
+        """Pasa `delta` pestañas (1 la que sigue, -1 la anterior), dando la vuelta."""
         tabs = [s.sid for s in self.tabs()]
         if tabs:
             here = self.tab_session().sid
-            self.tab, self.focus = tabs[(tabs.index(here) + 1) % len(tabs)], None
+            self.tab, self.focus = tabs[(tabs.index(here) + delta) % len(tabs)], None
             self.tab_manual = True
+
+    def wheel_tab(self, dy):
+        """La rueda sobre el tablero cambia de sesión: hacia abajo la que sigue, hacia arriba la
+        anterior. Un cambio cada WHEEL_GAP s: una rueda o un trackpad rápidos no saltan varias.
+        Devuelve si se hizo caso al gesto."""
+        if self.target() != 'board' or len(self.tabs()) < 2 or not dy:
+            return False
+        now = time.monotonic()
+        if now - self._wheel_at >= WHEEL_GAP:
+            self._wheel_at = now
+            self.step_tab(1 if dy > 0 else -1)
+            self.refresh()
+            self.ensure_tick()
+        return True
 
     def next_focus(self):
         """Abre el desglose del primero que tenga pasos, luego el del que
@@ -1426,6 +1448,10 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         if getattr(self, 'hover_id', 0):
             GLib.source_remove(self.hover_id)
             self.hover_id = 0
+        if value and self.swipe_shut:
+            return                      # la cerraste deslizando: no se reabre hasta que el ratón salga
+        if not value:
+            self.swipe_shut = False
         if value == self.hover or self.windowed:
             self.set_hover(value)
             return
@@ -1564,12 +1590,14 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.drag_start = hypr.cursor_pos()
         self.drag_from = (self.offset(), self.top())
         self.drag_last = (0.0, 0.0)
+        self.swipe = not self.drag_wait and not self.dragging     # botón izquierdo sin Alt: ¿será un deslizar?
         if self.dragging:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        elif not self.drag_wait:
-            gesture.set_state(Gtk.EventSequenceState.DENIED)
 
     def on_drag_update(self, gesture, dx, dy):
+        if getattr(self, 'swipe', False):
+            self.on_swipe(gesture, dx, dy)
+            return
         if not getattr(self, 'dragging', False):
             # El del medio espera a moverse: sin moverse es un clic (fijar la isla).
             if not getattr(self, 'drag_wait', False) or math.hypot(dx, dy) < DRAG_SLOP:
@@ -1595,6 +1623,29 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.settings['position_y'] = self.top()      # dentro de la pantalla: sin esto crecería sin límite
         self.place()
         self.ensure_tick()
+
+    def on_swipe(self, gesture, dx, dy):
+        """Deslizar con el botón izquierdo: hacia abajo abre la isla, hacia arriba la cierra (fijada no
+        se cierra). Solo cuenta si es casi vertical y pasa SWIPE_PX; un clic o un movimiento de lado
+        sigue siendo lo de siempre (se suelta el gesto y el clic hace lo suyo)."""
+        if abs(dy) < SWIPE_PX:
+            if abs(dx) >= SWIPE_PX:
+                self.swipe = False
+                gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        self.swipe = False
+        if abs(dy) < 2 * abs(dx):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # ya no es un clic
+        if dy > 0:
+            self.expand()               # queda abierta aunque el ratón salga
+        else:
+            self.collapse()
+            if not self.settings['pinned']:
+                self.hover, self.swipe_shut = False, True    # cerrada aunque el ratón siga encima, hasta que salga y vuelva
+                self.kb_sync()
+                self.ensure_tick()
 
     def on_drag_end(self, _gesture, _dx, _dy):
         if getattr(self, 'dragging', False):
