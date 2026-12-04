@@ -10,11 +10,12 @@ PanelWindow {
 
     WlrLayershell.namespace: "elyares"          // el desenfoque de Hyprland ya conoce este nombre
     WlrLayershell.layer: WlrLayer.Top
+    WlrLayershell.keyboardFocus: win.open && win.panel === "chat" ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None   // solo escribe cuando el chat está a la vista
     exclusionMode: ExclusionMode.Ignore
     anchors { top: true; left: true }
     margins { top: 40; left: 300 }
     implicitWidth: 640
-    implicitHeight: 420
+    implicitHeight: win.shown || pill.height > 60 ? 420 : 48     // cerrada, la capa es una tira: menos que pintar en cada cuadro de la animación
     color: "transparent"
     mask: Region { item: pill }
 
@@ -22,8 +23,9 @@ PanelWindow {
     property color bg: "#161a20"
     property color accent: "#cbb693"
     property color fg: "#c2c7cf"
+    readonly property bool light: 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b > 0.55
     FileView {
-        path: Quickshell.env("HOME") + "/.config/omarchy/current/theme/colors.toml"
+        path: Quickshell.env("ELYARES_COLORS") || Quickshell.env("HOME") + "/.config/omarchy/current/theme/colors.toml"   // la variable es para pruebas
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
@@ -36,11 +38,11 @@ PanelWindow {
     }
 
     // ── el estado de la isla, del daemon ──────────────────────────────────
-    property var snap: ({ view: { pet: "idle", title: "", detail: "", ask: false, count: 0 }, sessions: [], pinned: false })
+    property var snap: ({ view: { pet: "idle", title: "", detail: "", ask: false, count: 0 }, sessions: [], pinned: false, panels: ({}) })
     property bool online: false
     Socket {
         id: sock
-        path: Quickshell.env("XDG_RUNTIME_DIR") + "/elyares-ui.sock"
+        path: Quickshell.env("ELYARES_UI_SOCK") || Quickshell.env("XDG_RUNTIME_DIR") + "/elyares-ui.sock"   // la variable es para pruebas
         connected: true
         parser: SplitParser {
             onRead: data => { try { win.snap = JSON.parse(data) } catch (e) {} }
@@ -56,18 +58,23 @@ PanelWindow {
     // «Permitir» no se acepta si la orden viene de dentro de una sesión de Claude: eso lo decide el daemon.
     Socket {
         id: cmd
-        property string pending: ""
-        property int step: 0
+        property var pending: null
         path: Quickshell.env("XDG_RUNTIME_DIR") + "/elyares.sock"
         onConnectedChanged: {
-            if (connected && pending !== "") {
-                write(JSON.stringify(step ? { control: pending, step: step } : { control: pending }) + "\n"); flush(); pending = ""
+            if (connected && pending) {
+                write(JSON.stringify(pending) + "\n"); flush(); pending = null
                 closeCmd.start()
             }
         }
     }
     Timer { id: closeCmd; interval: 300; onTriggered: cmd.connected = false }
-    function send(order, step) { cmd.pending = order; cmd.step = step === undefined ? 0 : step; cmd.connected = true }
+    // `extra`: campos de la orden además de `control` (por ejemplo `{ action: "next" }` para Spotify)
+    function send(order, step, extra) {
+        const msg = { control: order }
+        if (step) msg.step = step
+        if (extra) for (const k in extra) msg[k] = extra[k]
+        cmd.pending = msg; cmd.connected = true
+    }
 
     // Los colores de aviso no son del tema.
     function petColor(p) {
@@ -96,10 +103,13 @@ PanelWindow {
 
     // ── abrir con pausa del ratón ─────────────────────────────────────────
     property bool open: false
+    onOpenChanged: win.send("panel", 0, { name: open ? panel : "" })       // el daemon solo lee el panel que se ve
+    onPanelChanged: if (open) win.send("panel", 0, { name: panel })
+    property string panel: Quickshell.env("ELYARES_PANEL") || "sesiones"           // sesiones | pomodoro | spotify | usage | git
     readonly property bool asking: !!snap.view.ask
     readonly property bool shown: open || asking          // un permiso la abre solo
     Timer { id: openT; interval: 120; onTriggered: win.open = true }
-    Timer { id: closeT; interval: 400; onTriggered: win.open = false }
+    Timer { id: closeT; interval: 400; onTriggered: if (!chatView.typing || win.panel !== "chat") win.open = false }
 
     Rectangle {
         id: pill
@@ -107,11 +117,11 @@ PanelWindow {
         anchors.top: parent.top
         anchors.horizontalCenterOffset: 0
         width: win.shown ? 560 : 260
-        height: win.asking ? 118 : win.open ? Math.min(420, 56 + 80 * Math.max(1, snap.sessions.length)) : 40
+        height: win.asking ? 118 : win.open ? win.panel === "chat" ? 310 : panel !== "sesiones" ? 232 : Math.min(420, 84 + 88 * Math.max(1, snap.sessions.length)) : 40
         radius: 26
-        color: Qt.rgba(win.bg.r, win.bg.g, win.bg.b, 0.5)
+        color: Qt.rgba(win.bg.r, win.bg.g, win.bg.b, win.light ? 0.93 : 0.5)   // un tema claro no puede ser vidrio: el texto oscuro no se lee
         border.width: win.view.ask ? 2 : 1
-        border.color: win.view.ask ? "#ff4d5e" : Qt.rgba(1, 1, 1, 0.16)
+        border.color: win.view.ask ? "#ff4d5e" : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.16)
         clip: true
 
         Behavior on width { SpringAnimation { spring: win.shown ? 4.2 : 7; damping: win.shown ? 0.26 : 1.0; epsilon: 0.25 } }
@@ -129,14 +139,13 @@ PanelWindow {
 
         // La rueda cambia de sesión (abajo la siguiente, arriba la anterior), un cambio cada 250 ms.
         property double lastWheel: 0
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.NoButton                 // solo la rueda: los clics siguen siendo de los botones
-            onWheel: wheel => {
+        WheelHandler {                                   // un manejador, no un MouseArea: recibe la rueda aunque no haya foco
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: event => {
                 const now = Date.now()
-                if (snap.sessions.length < 2 || now - pill.lastWheel < 250 || !wheel.angleDelta.y) return
+                if (snap.sessions.length < 2 || now - pill.lastWheel < 250 || !event.angleDelta.y) return
                 pill.lastWheel = now
-                win.send("tab", wheel.angleDelta.y < 0 ? 1 : -1)
+                win.send("tab", event.angleDelta.y < 0 ? 1 : -1)
             }
         }
         // El clic del medio fija o suelta la isla, como en la de Python.
@@ -147,11 +156,13 @@ PanelWindow {
         }
 
         // la cabecera: un punto con el color del gesto, el título y el contexto de la sesión
-        Rectangle {
-            id: dot
-            x: 14; y: 11; width: 18; height: 18; radius: 9
-            color: win.asking ? "#ff4d5e" : win.best ? win.stateColor(win.best.state) : win.accent
-            Behavior on color { ColorAnimation { duration: 250 } }
+        Mascot {
+            x: 12; y: 7
+            pet: win.view.pet
+            role: win.best && win.best.role ? win.best.role : "engineer"
+            body: win.best && win.best.accent ? win.best.accent : win.accent
+            ink: win.bg
+            signal: win.petColor(win.view.pet)
         }
         Text {
             x: 44; y: 7
@@ -168,7 +179,7 @@ PanelWindow {
             visible: snap.sessions.length > 1
             anchors.right: parent.right; anchors.rightMargin: 12; y: 8
             width: counter.width + 14; height: 22; radius: 11
-            color: Qt.rgba(1, 1, 1, 0.12)
+            color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.12)
             Text { id: counter; anchors.centerIn: parent; color: win.fg; font.pixelSize: 12; font.bold: true
                    text: (win.bestIndex + 1) + "/" + snap.sessions.length }
             // Clic izquierdo: la sesión que sigue. Clic derecho: la anterior.
@@ -198,7 +209,7 @@ PanelWindow {
             Row {
                 anchors.right: parent.right; y: 26; spacing: 8
                 Rectangle {
-                    width: 96; height: 28; radius: 14; color: Qt.rgba(1, 1, 1, 0.10)
+                    width: 96; height: 28; radius: 14; color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.10)
                     Text { anchors.centerIn: parent; text: "Denegar"; color: win.fg; font.pixelSize: 13 }
                     MouseArea { anchors.fill: parent; onClicked: win.send("deny") }
                 }
@@ -210,32 +221,107 @@ PanelWindow {
             }
         }
 
-        // abierta: una fila por sesión, con su equipo
+        // abierta: una tarjeta por sesión, con su equipo
+        Row {                                            // las pestañas: sesiones y los cuatro paneles
+            x: 16; y: 46; spacing: 4
+            visible: win.open && !win.asking
+            Repeater {
+                model: [{ k: "sesiones", t: "Sesiones" }, { k: "pomodoro", t: "Pomodoro" }, { k: "spotify", t: "Spotify" },
+                        { k: "usage", t: "Consumo" }, { k: "git", t: "Git" }, { k: "chat", t: "Chat" }, { k: "flows", t: "Flujos" }, { k: "containers", t: "Docker" }, { k: "servers", t: "SSH" }]
+                delegate: Rectangle {
+                    width: tabLabel.width + 14; height: 24; radius: 12
+                    color: win.panel === modelData.k ? win.accent : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.08)
+                    Text { id: tabLabel; anchors.centerIn: parent; text: modelData.t; font.pixelSize: 12
+                           color: win.panel === modelData.k ? win.bg : win.fg }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.panel = modelData.k }
+                }
+            }
+        }
+        PanelView {
+            x: 16; y: 84; width: pill.width - 32; height: 140
+            visible: win.open && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "flows"
+            which: win.panel; info: snap.panels ? snap.panels : ({}); fg: win.fg; accent: win.accent
+            onSpotifyAction: action => win.send("spotify", 0, { action: action })
+            onServerOpen: alias => win.send("server", 0, { alias: alias })
+        }
+        ChatView {
+            id: chatView
+            x: 16; y: 84; width: pill.width - 32; height: 210
+            visible: win.open && !win.asking && win.panel === "chat"
+            chat: snap.panels && snap.panels.chat ? snap.panels.chat : ({})
+            fg: win.fg; accent: win.accent; bg: win.bg
+            onSend: text => win.send("say", 0, { text: text })
+            onStop: win.send("say_stop")
+        }
+        FlowsView {
+            x: 16; y: 84; width: pill.width - 32; height: 140
+            visible: win.open && !win.asking && win.panel === "flows"
+            flows: snap.panels && snap.panels.flows ? snap.panels.flows : ({})
+            fg: win.fg; accent: win.accent; bg: win.bg
+            onRun: name => win.send("flow_run", 0, { name: name })
+            onStop: win.send("flow_stop")
+        }
         Column {
-            x: 16; y: 52
+            x: 16; y: 80
             width: pill.width - 32
-            spacing: 6
-            visible: !win.asking
+            spacing: 8
+            visible: !win.asking && win.panel === "sesiones"
             opacity: win.open ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 220 } }
             Repeater {
                 model: snap.sessions
-                delegate: Column {
-                    width: parent.width; spacing: 4
-                    opacity: index === win.bestIndex ? 1 : 0.5
-                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                delegate: Rectangle {
+                    id: card
+                    readonly property bool current: index === win.bestIndex
+                    width: parent.width; height: 80; radius: 14
+                    color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, current ? 0.10 : 0.05)
+                    border.width: 1
+                    border.color: current ? Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.7) : "transparent"
+                    readonly property color accent: modelData.accent ? modelData.accent : win.accent
+                    Behavior on color { ColorAnimation { duration: 160 } }
+                    Rectangle {                                  // el color del personaje y el estado
+                        x: 10; y: 12; width: 4; height: 22; radius: 2; color: card.accent
+                    }
+                    Rectangle {
+                        x: 22; y: 17; width: 12; height: 12; radius: 6
+                        color: win.stateColor(modelData.state)
+                    }
                     Text {
-                        text: (index === win.bestIndex ? "▸ " : "   ") + modelData.proj + "  ·  " + modelData.state + (modelData.context >= 1 ? "  ·  " + Math.round(modelData.context) + "%" : "")
-                        color: win.fg; font.pixelSize: 13
+                        x: 42; y: 10; width: parent.width - 52 - ctx.width
+                        elide: Text.ElideRight; color: win.fg; font.pixelSize: 14; font.bold: true
+                        text: modelData.proj + "  ·  " + (modelData.tool ? modelData.tool : modelData.state)
+                    }
+                    Text {
+                        id: ctx
+                        anchors.right: parent.right; anchors.rightMargin: 12; y: 11
+                        visible: modelData.context >= 1
+                        color: modelData.context >= 90 ? "#ff4d5e" : modelData.context >= 70 ? "#ff9f43" : win.fg
+                        font.pixelSize: 12
+                        text: Math.round(modelData.context) + "%"
+                    }
+                    Text {
+                        x: 42; y: 30; width: parent.width - 56
+                        elide: Text.ElideRight; color: win.fg; opacity: 0.6; font.pixelSize: 12
+                        text: modelData.detail
                     }
                     Flow {
-                        width: parent.width; spacing: 6
+                        x: 12; y: 52; width: parent.width - 24; spacing: 6
                         Repeater {
                             model: modelData.team
                             delegate: Rectangle {
-                                width: 70; height: 20; radius: 10
-                                color: modelData.busy ? Qt.rgba(0.2, 0.82, 0.5, 0.25) : Qt.rgba(1, 1, 1, 0.06)
-                                Text { anchors.centerIn: parent; text: modelData.role; color: win.fg; font.pixelSize: 11; opacity: modelData.busy ? 1 : 0.55 }
+                                visible: modelData.busy || modelData.role === "engineer"   // los quietos no caben ni importan
+                                width: label.width + 16; height: 20; radius: 10
+                                color: modelData.busy ? Qt.rgba(0.2, 0.82, 0.5, 0.22) : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06)
+                                Rectangle {
+                                    x: 6; y: 7; width: 6; height: 6; radius: 3
+                                    color: modelData.accent ? modelData.accent : win.accent
+                                    opacity: modelData.busy ? 1 : 0.5
+                                }
+                                Text {
+                                    id: label
+                                    x: 16; anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.role; color: win.fg; font.pixelSize: 11; opacity: modelData.busy ? 1 : 0.55
+                                }
                             }
                         }
                     }
