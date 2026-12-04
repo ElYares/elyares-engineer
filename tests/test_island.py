@@ -152,6 +152,35 @@ class Teclado(IslandCase):
         self.assertFalse(order.answers[0]['ok'])
 
 
+class FrontendDeQml(IslandCase):
+    def test_con_qml_la_isla_de_gtk_esta_escondida_pero_la_ventana_no(self):
+        self.isl.windowed = False
+        self.assertFalse(self.isl.off)
+        self.isl.settings['frontend'] = 'qml'
+        self.assertTrue(self.isl.off)
+        self.isl.off = False                    # un permiso o un atajo la «muestran»: con QML sigue escondida
+        self.assertTrue(self.isl.off)
+        self.isl.windowed = True                # la ventana de la app sigue funcionando
+        self.assertFalse(self.isl.off)
+
+    def test_la_isla_de_qml_no_se_esconde_porque_la_de_gtk_lo_esta(self):
+        self.isl.windowed, self.isl.monitor, self.isl.expanded = False, None, False
+        self.isl.settings['frontend'] = 'qml'
+        self.assertTrue(self.isl.off)                       # la de GTK, escondida
+        self.assertFalse(self.isl.ui_place()['off'])        # la de QML, a la vista
+        self.isl.off = True                                 # `elyares-ctl hide` sí las esconde
+        self.assertTrue(self.isl.ui_place()['off'])
+
+    def test_hide_sigue_escondiendo_con_gtk(self):
+        self.isl.windowed = False
+        self.isl.off = True
+        self.assertTrue(self.isl.off)
+        self.isl.settings['frontend'] = 'qml'
+        self.isl.off = False
+        self.isl.settings['frontend'] = 'gtk'
+        self.assertFalse(self.isl.off)
+
+
 class Fijada(IslandCase):
     def setUp(self):
         super().setUp()

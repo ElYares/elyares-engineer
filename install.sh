@@ -40,6 +40,7 @@ for f in elyares-engineer elyares-hook elyares-ctl elyares-demo elyares-sonido e
 done
 # Copia y no enlace: systemctl enable trata distinto a las units enlazadas.
 install -m 644 "$here/systemd/elyares-engineer.service" "$unit_dir/"
+sed "s|@HERE@|$here|" "$here/systemd/elyares-isla-qml.service" > "$unit_dir/elyares-isla-qml.service"   # la isla de QML: se prende con `elyares-ctl frontend qml`
 echo "✓ binarios en $bin_dir y servicio en $unit_dir"
 
 # Las letras que se eligen en Ajustes (fonts/): se copian a las del usuario.

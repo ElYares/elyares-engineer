@@ -35,6 +35,9 @@ Uso: elyares-ctl <orden>
               reset, a arriba al centro, su sitio de siempre; o un número del
               0 (izquierda) al 100 (derecha). También se arrastra con Alt
     hide      esconde la isla del todo; otra vez, la vuelve a mostrar
+    frontend <gtk|qml>
+              qué isla se dibuja: `qml` es la nueva (Quickshell, servicio elyares-isla-qml) y esconde la de GTK;
+              `gtk` es la de siempre, con todos sus paneles, y apaga la de QML. Se guarda y sobrevive al reinicio
     compact   prende o apaga el modo compacto
     pin       fija la isla abierta con todo a la vista; otra vez, la suelta
     tab       pasa a la pestaña (la sesión) que sigue en el tablero
@@ -61,7 +64,7 @@ import subprocess
 import sys
 import time
 
-ORDERS = ('open', 'chat', 'window', 'projects', 'prefs', 'more', 'containers', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro', 'pomoisland', 'themes', 'workflows', 'move', 'hide', 'compact', 'pin', 'tab', 'steps', 'theme', 'reload',
+ORDERS = ('open', 'chat', 'window', 'projects', 'prefs', 'more', 'containers', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro', 'pomoisland', 'themes', 'workflows', 'move', 'hide', 'frontend', 'compact', 'pin', 'tab', 'steps', 'theme', 'reload',
           'glass', 'allow', 'deny', 'status', 'sessions', 'toggle')
 REPLIES = ('allow', 'deny', 'status', 'sessions', 'reload')    # las que esperan a que elyares-engineer conteste
 SOURCES = ('devherd', 'coffe', 'github', 'terminal', 'usage')
@@ -110,6 +113,15 @@ def wake(path):
         time.sleep(0.2)
 
 
+def qml_unit(action):
+    """Prende o apaga (y deja prendida o apagada para el próximo inicio) la isla de QML."""
+    try:
+        subprocess.run(['systemctl', '--user', action, '--now', 'elyares-isla-qml.service'], timeout=15,
+                       check=False, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def main():
     args = sys.argv[1:]
     line = '--line' in args
@@ -128,7 +140,7 @@ def main():
     if order == 'move' and source not in PLACES and not (source.isdigit() and int(source) <= 100):
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    if order not in ORDERS or (order == 'theme' and source not in ('', 'omarchy', 'moonfly', 'undersea')) or (order == 'toggle' and source not in SOURCES) or (
+    if order not in ORDERS or (order == 'theme' and source not in ('', 'omarchy', 'moonfly', 'undersea')) or (order == 'toggle' and source not in SOURCES) or (order == 'frontend' and source not in ('gtk', 'qml')) or (
             order == 'chat' and source and source not in AGENTS) or (
             order == 'window' and source not in ('', 'toggle')):
         print(__doc__.strip(), file=sys.stderr)
@@ -144,6 +156,8 @@ def main():
         msg['name'] = source
     if order == 'window' and source:
         msg['how'] = source
+    if order == 'frontend':
+        msg['name'] = source
     if folder:
         msg['cwd'] = folder
     if order in REPLIES:
@@ -152,12 +166,16 @@ def main():
                         'elyares.sock')
     if order == 'window':
         wake(path)
+    if order == 'frontend' and source == 'qml':
+        qml_unit('enable')           # primero la nueva, para no dejar la pantalla sin isla
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(0.3)
             s.connect(path)
             s.sendall((json.dumps(msg) + '\n').encode())
             if order not in REPLIES:
+                if order == 'frontend' and source == 'gtk':
+                    qml_unit('disable')
                 return 0
             s.settimeout(25 if order == 'reload' else 2)    # antes de recargar comprueba que el código arranca
             data = b''

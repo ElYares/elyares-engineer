@@ -1,0 +1,13 @@
+[Unit]
+Description=La isla de elyares-engineer en QML (Quickshell)
+PartOf=graphical-session.target
+After=graphical-session.target elyares-engineer.service
+
+[Service]
+# Lo lanza systemd y no una sesión de Claude: el daemon no acepta «Permitir» de un proceso hijo de `claude`.
+ExecStart=/usr/bin/qs -p @HERE@/quickshell/isla
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

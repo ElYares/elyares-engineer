@@ -40,11 +40,12 @@ def view(v):
     }
 
 
-def build(v, rev, now, dnd=False, pinned=False, tab='', panels=None):
+def build(v, rev, now, dnd=False, pinned=False, tab='', panels=None, place=None):
     """El estado completo: `rev` sube con cada cambio, para que quien lee sepa si se perdió alguno.
-    `tab` es la sesión que el usuario eligió ver (con la rueda o el teclado), que puede no ser la más urgente."""
+    `place` es dónde va la isla (`pos` 0-100 a lo ancho, `y` en px, el `monitor`) y si está abierta (`expanded`),
+    escondida (`off`) o compacta. `tab` es la sesión que el usuario eligió ver (con la rueda o el teclado), que puede no ser la más urgente."""
     shown = ([v.session] if v.session else []) + list(v.others)
     return {
         'v': VERSION, 'rev': rev, 'dnd': bool(dnd), 'pinned': bool(pinned), 'tab': tab,
-        'view': view(v), 'sessions': [session(s, now) for s in shown], 'panels': panels or {},
+        'view': view(v), 'sessions': [session(s, now) for s in shown], 'panels': panels or {}, 'place': place or {},
     }

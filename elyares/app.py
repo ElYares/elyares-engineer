@@ -86,6 +86,7 @@ from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
                moreview, panels, pomodoroview, pomoisland, preview, prefsview, projectview, remote, servers, settings, serversview, snapshot, sound, sources, spotify, spotifyview, state, store, terminal, testrun, theme, themes, themeview, uisock, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
+from . import chat as chat_mod  # noqa: E402
 from .state import MAIN_ROLE, Member, Model, elapsed  # noqa: E402
 
 MAX_ROWS = 5          # filas de la lista de alertas, con la cabecera de siempre
@@ -436,7 +437,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                   lambda req: GLib.idle_add(self.on_gone, req))
         self.ui_rev, self.ui = 0, uisock.Publisher()
         self.ui.start()                 # el estado de la isla, para quien la dibuje por fuera
-        self.panels, self.ui_panels, self.ui_want = panels.Panels(), None, ''
+        self.panels, self.ui_panels, self.ui_want, self.ui_last_place = panels.Panels(), None, '', None
+        self.ui_agent = ''              # con quién habla el chat de QML ('' es el engineer)
         GLib.timeout_add_seconds(1, self.poll_panels)
         hypr.listen(lambda name: GLib.idle_add(self.on_focused_monitor, name))
         Gdk.Display.get_default().get_monitors().connect('items-changed', self.on_monitors_changed)
@@ -474,6 +476,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.on_control(msg['control'], msg, req)
             if req and not req.done:
                 req.reply(None)
+            self.publish_state(self.view)       # QML se entera enseguida de lo que cambió la orden (abrir, mover…)
             return GLib.SOURCE_REMOVE
         if msg.get('event') == 'source':
             if self.on_source(msg):
@@ -576,7 +579,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.ui_rev += 1
             shown = self.tab_session()
             ui.publish(snapshot.build(v, self.ui_rev, time.monotonic(), self.dnd, self.settings['pinned'],
-                                      shown.sid if shown else '', self.ui_panels))
+                                      shown.sid if shown else '', self.ui_panels, self.ui_place()))
 
     def ui_chat_order(self, order, text, peer):
         """Escribir en el chat de la sesión a la vista (o cortarlo) desde el frontend en QML. Devuelve por qué
@@ -587,10 +590,27 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         cwd = getattr(shown, 'cwd', '') if shown else ''
         if not cwd:
             return 'no hay una sesión a la vista'
-        c = self.chat_for('', cwd)
+        if order == 'say_agent':
+            if text not in ('', *AGENT_NAMES.values()):
+                return 'ese agente no existe'
+            self.ui_agent = text
+            return ''
+        c = self.chat_for(self.ui_agent, cwd)
         if order == 'say_stop':
             c.interrupt()
-        elif not c.send(str(text)[:8000]):
+        elif order == 'say_model' and text in dict(chat_mod.MODELS):
+            c.set_model(text)
+            if not c.agent:                 # el del engineer se recuerda; el de un agente es el suyo
+                self.settings['chat_model'] = text
+                settings.save(self.settings)
+        elif order == 'say_effort' and text in chat_mod.EFFORTS:
+            c.set_effort(text)
+            if not c.agent:
+                self.settings['chat_effort'] = text
+                settings.save(self.settings)
+        elif order == 'say_plan':
+            c.toggle_plan()
+        elif order == 'say' and not c.send(str(text)[:8000]):
             return 'no se pudo mandar'
         self.ensure_tick()
         return ''
@@ -624,12 +644,29 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         return out
 
     def ui_chat(self, cwd):
-        """La conversación de la sesión a la vista, para QML: lo último que se dijo (recortado) y si trabaja."""
-        c = self.chats.get(self.chat_key('', cwd)) if cwd else None
+        """La conversación de la sesión a la vista, para QML: lo último que se dijo (recortado), si trabaja y lo
+        que se elige en la línea de estado (agente, modelo, esfuerzo, plan), como en la del chat de GTK."""
+        names = dict(chat_mod.MODELS)
+        agents = [{'agent': '' if r == state.MAIN_ROLE else state.ROLE_AGENTS[r], 'name': state.ROLE_AGENTS[r],
+                   'accent': mascot.accent(r), 'current': ('' if r == state.MAIN_ROLE else state.ROLE_AGENTS[r]) == self.ui_agent}
+                  for r in state.TEAM]
+        out = {'agent': self.ui_agent, 'agents': agents, 'entries': []}
+        c = self.chats.get(self.chat_key(self.ui_agent, cwd)) if cwd else None
+        role = state.AGENT_ROLES.get(self.ui_agent, state.MAIN_ROLE)
+        out['accent'] = mascot.accent(role)
         if c is None:
-            return {}
-        return {'busy': c.busy, 'asking': bool(c.asking), 'model': c.model_id,
-                'entries': [{'kind': e.kind, 'text': e.text[-600:]} for e in c.entries[-14:]]}
+            return out
+        picked = c.model or next((a for a in names if a in c.model_id), '')
+        model = names.get(c.model, c.model) if c.model and c.model not in c.model_id else chat_mod.model_name(c.model_id)
+        effort = c.effort or chat_mod.default_effort(c.model_id)
+        out.update({
+            'busy': c.busy, 'asking': bool(c.asking), 'plan': bool(c.plan), 'model': model or 'modelo',
+            'effort': chat_mod.EFFORT_TEXT.get(effort, effort or 'esfuerzo'),
+            'context': round(100 * c.tokens / c.window) if c.window else 0,
+            'models': [{'key': k, 'name': n, 'current': k == picked} for k, n in chat_mod.MODELS],
+            'efforts': [{'key': k, 'name': chat_mod.EFFORT_TEXT[k], 'current': k == effort} for k in chat_mod.EFFORTS],
+            'entries': [{'kind': e.kind, 'text': e.text[-6000:]} for e in c.entries[-10:]]})
+        return out
 
     def spotify_order(self, action):
         """Un botón de Spotify, y enseguida lo que suena ahora (sin esperar al siguiente sondeo)."""
@@ -638,14 +675,22 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.panels.spot.refresh()
         GLib.idle_add(self.poll_panels)
 
+    def ui_place(self):
+        """Dónde y cómo va la isla, para que QML la ponga igual (se mueve con `elyares-ctl move`, sigue al monitor
+        enfocado y se abre, esconde o compacta con las mismas teclas). `off` es solo el `hide` de Yared: que la isla de
+        GTK esté escondida porque manda QML (`self.off`) no debe esconder también la de QML."""
+        return {'pos': self.position(), 'y': self.top(), 'monitor': (self.monitor or {}).get('name', ''),
+                'expanded': bool(self.expanded), 'off': bool(self._off), 'compact': bool(self.settings.get('compact'))}
+
     def poll_panels(self):
         """Cada segundo, con alguien escuchando en `elyares-ui.sock`: los datos de los paneles para QML."""
         if self.ui.clients:
             shown = self.tab_session()
             cwd = getattr(shown, 'cwd', '') if shown else ''
             fresh = {**self.panels.collect(cwd, self.ui_want), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows()}
-            if fresh != self.ui_panels:     # sin cambios no se publica: cada mensaje hace que QML recalcule todo
-                self.ui_panels = fresh
+            place = self.ui_place()
+            if fresh != self.ui_panels or place != self.ui_last_place:     # sin cambios no se publica: cada mensaje hace que QML recalcule todo
+                self.ui_panels, self.ui_last_place = fresh, place
                 self.publish_state(self.view)
         return GLib.SOURCE_CONTINUE
 
@@ -878,6 +923,13 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.toggle_compact()
         elif order == 'pin':
             self.toggle_pinned()
+        elif order == 'frontend':        # qué isla dibuja: la de GTK o la de QML (`elyares-ctl frontend`)
+            if (msg or {}).get('name') in ('gtk', 'qml'):
+                self.settings['frontend'] = msg['name']
+                settings.save(self.settings)
+                self.refresh()
+                self.update_region()
+                self.ensure_tick()
         elif order == 'panel':           # qué pestaña de QML está a la vista: solo esa se lee
             self.ui_want = str((msg or {}).get('name', ''))[:20]
             self.poll_panels()
@@ -891,7 +943,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             why = self.ui_flow_order(order, (msg or {}).get('name', ''), (msg or {}).get('peer'))
             if req:
                 req.reply({'ok': not why, 'why': why})
-        elif order in ('say', 'say_stop'):   # 'chat' ya abre el panel de GTK
+        elif order in ('say', 'say_stop', 'say_agent', 'say_model', 'say_effort', 'say_plan'):   # 'chat' ya abre el panel de GTK
             why = self.ui_chat_order(order, (msg or {}).get('text', ''), (msg or {}).get('peer'))
             if req:
                 req.reply({'ok': not why, 'why': why})
@@ -943,7 +995,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         elif order == 'workflows':
             self.toggle_workflows()
         elif order == 'move':
-            self.move((msg or {}).get('where'))
+            self.move((msg or {}).get('where'), (msg or {}).get('y'))
         elif order == 'chat':
             agent, cwd = (msg or {}).get('agent'), (msg or {}).get('cwd')
             cwd = cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None
@@ -1301,6 +1353,16 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.refresh()
         return GLib.SOURCE_REMOVE
 
+    @property
+    def off(self):
+        """Escondida del todo: con `elyares-ctl hide`, o siempre que el frontend sea el de QML (`frontend: qml`),
+        que dibuja la isla en su lugar. La ventana de la app (`windowed`) sigue funcionando."""
+        return self._off or (self.settings.get('frontend') == 'qml' and not getattr(self, 'windowed', False))
+
+    @off.setter
+    def off(self, value):
+        self._off = value
+
     def collapse(self):
         if self.chat_typing and not self.off and self.briefing() is not None:
             return                      # escribiéndole a uno en su desglose: no se cierra debajo de las manos
@@ -1651,12 +1713,22 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         """¿Está fuera de su sitio de siempre?"""
         return self.position() != CENTER and self.screen_w > 0
 
-    def move(self, where):
+    def move(self, where, y=None):
         """`elyares-ctl move`: `left` y `right` la llevan al siguiente sitio de
         ese lado, `up` y `down` la suben y la bajan, `center` la centra, `reset`
         la devuelve a arriba al centro, y un número del 0 al 100 la pone ahí.
         Se guarda: al volver a arrancar sigue donde la dejaste."""
         now = self.position()
+        if y is not None:               # arrastrada desde QML: también la altura, en px
+            try:
+                self.settings['position_y'] = float(y)
+                self.settings['position_y'] = self.top()
+            except (TypeError, ValueError):
+                pass
+            if where is None:
+                settings.save(self.settings)
+                self.place()
+                return
         if where == 'reset':
             self.settings['position'], self.settings['position_y'] = CENTER, 0
         elif where in ('up', 'down'):
@@ -1804,6 +1876,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 settings.save(self.settings)
             self.region = None
             self.update_region()
+            self.publish_state(self.view)
         return GLib.SOURCE_REMOVE
 
     # ── animación ────────────────────────────────────────────────────────────

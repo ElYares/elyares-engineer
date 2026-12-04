@@ -66,6 +66,11 @@ class Instantanea(unittest.TestCase):
             'role', 'accent', 'name', 'state', 'busy', 'detail', 'since_s'})
         self.assertRegex(snap['sessions'][0]['accent'], r'^#[0-9a-fA-F]{6}$')
 
+    def test_trae_donde_va_la_isla(self):
+        place = {'pos': 25, 'y': 60, 'monitor': 'HDMI-A-1', 'expanded': False, 'off': False, 'compact': False}
+        self.assertEqual(self.build(place=place)['place'], place)
+        self.assertEqual(self.build()['place'], {})
+
     def test_trae_la_sesion_que_el_usuario_eligio_ver(self):
         self.assertEqual(self.build(tab='b')['tab'], 'b')
         self.assertEqual(self.build()['tab'], '')
