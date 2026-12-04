@@ -682,12 +682,18 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         return {'pos': self.position(), 'y': self.top(), 'monitor': (self.monitor or {}).get('name', ''),
                 'expanded': bool(self.expanded), 'off': bool(self._off), 'compact': bool(self.settings.get('compact'))}
 
+    def ui_projects(self):
+        """La lista de proyectos para la pestaña de QML; solo se arma con esa pestaña a la vista."""
+        if self.ui_want != 'projects':
+            return {}
+        return {'projects': panels.projects_data(self.projects, self.project_claude)}
+
     def poll_panels(self):
         """Cada segundo, con alguien escuchando en `elyares-ui.sock`: los datos de los paneles para QML."""
         if self.ui.clients:
             shown = self.tab_session()
             cwd = getattr(shown, 'cwd', '') if shown else ''
-            fresh = {**self.panels.collect(cwd, self.ui_want), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows()}
+            fresh = {**self.panels.collect(cwd, self.ui_want), **self.ui_projects(), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows()}
             place = self.ui_place()
             if fresh != self.ui_panels or place != self.ui_last_place:     # sin cambios no se publica: cada mensaje hace que QML recalcule todo
                 self.ui_panels, self.ui_last_place = fresh, place

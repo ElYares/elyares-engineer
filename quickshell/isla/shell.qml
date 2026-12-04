@@ -40,7 +40,7 @@ PanelWindow {
     }
     Binding { target: win; property: "screen"; value: win.targetScreen; when: win.targetScreen !== null }
     implicitWidth: 640
-    implicitHeight: win.shown || pill.height > 60 ? (win.shown && win.panel === "chat" ? 660 : 420) : 48     // cerrada, la capa es una tira: menos que pintar en cada cuadro de la animación
+    implicitHeight: win.shown || pill.height > 60 ? (win.shown && win.panel === "chat" ? 660 : 480) : 48     // cerrada, la capa es una tira: menos que pintar en cada cuadro de la animación
     color: "transparent"
     mask: Region { item: pill }
 
@@ -113,6 +113,10 @@ PanelWindow {
     }
     Timer { id: closeCmd; interval: 300; onTriggered: cmd.connected = false }
     // `extra`: campos de la orden además de `control` (por ejemplo `{ action: "next" }` para Spotify)
+    function moreName() {                                // el nombre del panel de «Más» a la vista, para la pestaña
+        var names = { flows: "Flujos", projects: "Proyectos", git: "Git", usage: "Consumo", spotify: "Spotify", containers: "Docker", servers: "SSH" }
+        return names[win.panel] ? names[win.panel] + " ›" : ""
+    }
     function send(order, step, extra) {
         const msg = { control: order }
         if (step) msg.step = step
@@ -162,7 +166,7 @@ PanelWindow {
         anchors.horizontalCenterOffset: 0
         width: win.shown ? (win.shown && win.panel === "chat" ? 600 : 560) : win.place.compact ? 190 : 260
         opacity: win.dragging ? 0.35 : 1
-        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : panel !== "sesiones" ? 232 : Math.min(420, 84 + 88 * Math.max(1, snap.sessions.length)) : 40
+        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : win.panel === "projects" ? 460 : panel !== "sesiones" ? 232 : Math.min(420, 84 + 88 * Math.max(1, snap.sessions.length)) : 40
         radius: 26
         color: Qt.rgba(win.bg.r, win.bg.g, win.bg.b, win.light ? 0.93 : 0.5)   // un tema claro no puede ser vidrio: el texto oscuro no se lee
         border.width: win.view.ask ? 2 : 1
@@ -311,27 +315,40 @@ PanelWindow {
         }
 
         // abierta: una tarjeta por sesión, con su equipo
-        Row {                                            // las pestañas: sesiones y los cuatro paneles
+        Row {                                            // las pestañas: lo de todos los días; el resto, en «Más»
             x: 16; y: 46; spacing: 4
             visible: win.shown && !win.asking
             Repeater {
-                model: [{ k: "sesiones", t: "Sesiones" }, { k: "pomodoro", t: "Pomodoro" }, { k: "spotify", t: "Spotify" },
-                        { k: "usage", t: "Consumo" }, { k: "git", t: "Git" }, { k: "chat", t: "Chat" }, { k: "flows", t: "Flujos" }, { k: "containers", t: "Docker" }, { k: "servers", t: "SSH" }]
+                model: [{ k: "sesiones", t: "Sesiones" }, { k: "chat", t: "Chat" }, { k: "pomodoro", t: "Pomodoro" }, { k: "more", t: "Más ›" }]
                 delegate: Rectangle {
+                    readonly property bool on: win.panel === modelData.k || (modelData.k === "more" && ["sesiones", "chat", "pomodoro"].indexOf(win.panel) < 0)
                     width: tabLabel.width + 14; height: 24; radius: 12
-                    color: win.panel === modelData.k ? win.accent : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.08)
-                    Text { id: tabLabel; anchors.centerIn: parent; text: modelData.t; font.pixelSize: 12
-                           color: win.panel === modelData.k ? win.bg : win.fg }
+                    color: on ? win.accent : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.08)
+                    Text { id: tabLabel; anchors.centerIn: parent; font.pixelSize: 12; color: parent.on ? win.bg : win.fg
+                           text: modelData.k === "more" ? (win.moreName() || modelData.t) : modelData.t }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.panel = modelData.k }
                 }
             }
         }
         PanelView {
             x: 16; y: 84; width: pill.width - 32; height: 140
-            visible: win.shown && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "flows"
+            visible: win.shown && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "flows" && win.panel !== "projects" && win.panel !== "more"
             which: win.panel; info: snap.panels ? snap.panels : ({}); fg: win.fg; accent: win.accent
             onSpotifyAction: action => win.send("spotify", 0, { action: action })
             onServerOpen: alias => win.send("server", 0, { alias: alias })
+        }
+        MoreView {
+            x: 16; y: 84; width: pill.width - 32; height: 140
+            visible: win.shown && !win.asking && win.panel === "more"
+            fg: win.fg; accent: win.accent
+            onPick: key => win.panel = key
+        }
+        ProjectsView {
+            x: 16; y: 84; width: pill.width - 32; height: pill.height - 100
+            visible: win.shown && !win.asking && win.panel === "projects"
+            groups: snap.panels && snap.panels.projects ? snap.panels.projects : []
+            fg: win.fg; accent: win.accent
+            onPick: key => { win.send("say_project", 0, { text: key }); win.panel = "chat" }
         }
         ChatView {
             id: chatView

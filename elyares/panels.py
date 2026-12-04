@@ -46,6 +46,20 @@ def containers_data(data):
                          for p in data['projects'] if p['total']][:8]}
 
 
+def projects_data(found, claude_of):
+    """Los proyectos de `projects.listing` para QML: [{ws, open, total, items: [...]}], los abiertos primero en cada
+    workspace. `claude_of(p)` da (texto, papel) de su Claude, o None."""
+    groups = {}
+    for p in found:
+        note = claude_of(p)
+        groups.setdefault(p.ws or 'otras', []).append(
+            {'key': p.key or p.name, 'name': p.name, 'open': p.open, 'here': p.here,
+             'claude': note[0] if note else '', 'tone': note[1] if note else ''})
+    return [{'ws': ws, 'open': sum(i['open'] for i in items), 'total': len(items),
+             'items': sorted(items, key=lambda i: (not i['open'], i['name']))}
+            for ws, items in groups.items()]
+
+
 class Panels:
     """Cada panel solo se lee mientras está a la vista (`want`): docker, `gh` y `coffe` no corren por gusto."""
 

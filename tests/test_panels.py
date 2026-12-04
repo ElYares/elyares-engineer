@@ -35,6 +35,16 @@ class Paneles(unittest.TestCase):
         self.assertEqual(out['steps'][0]['label'], 'Commit')
         json.dumps(out)
 
+    def test_proyectos_por_workspace_con_los_abiertos_primero(self):
+        from elyares.projects import Project as P
+        found = [P('b', '/d/w/b', ws='w'), P('a', '/d/w/a', ws='w', session='a', here=True), P('s', '/x/s', session='s')]
+        out = panels.projects_data(found, lambda p: ('trabaja', 'cmd') if p.name == 'a' else None)
+        self.assertEqual([g['ws'] for g in out], ['w', 'otras'])
+        self.assertEqual([i['name'] for i in out[0]['items']], ['a', 'b'])
+        self.assertEqual((out[0]['open'], out[0]['total']), (1, 2))
+        self.assertEqual((out[0]['items'][0]['claude'], out[0]['items'][1]['claude']), ('trabaja', ''))
+        json.dumps(out)
+
 
 if __name__ == '__main__':
     unittest.main()
