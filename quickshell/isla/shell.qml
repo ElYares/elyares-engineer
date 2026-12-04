@@ -10,14 +10,58 @@ PanelWindow {
 
     WlrLayershell.namespace: "elyares"          // el desenfoque de Hyprland ya conoce este nombre
     WlrLayershell.layer: WlrLayer.Top
-    WlrLayershell.keyboardFocus: win.open && win.panel === "chat" ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None   // solo escribe cuando el chat está a la vista
+    WlrLayershell.keyboardFocus: win.shown && win.panel === "chat" ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None   // solo escribe cuando el chat está a la vista
     exclusionMode: ExclusionMode.Ignore
     anchors { top: true; left: true }
-    margins { top: 40; left: 300 }
+    // ── dónde va: lo decide el daemon (`elyares-ctl move`, Alt+arrastrar, el monitor enfocado) ──────────
+    readonly property var place: snap.place ? snap.place : ({})
+    readonly property real pos: place.pos !== undefined ? place.pos : 50           // 0 izquierda … 100 derecha
+    readonly property real screenW: win.screen ? win.screen.width : 1920
+    readonly property real room: Math.max(0, screenW - implicitWidth)
+    // Arrastrar: la ventana real NO se mueve mientras dura (si se moviera, las coordenadas del ratón, que son de la
+    // ventana, cambiarían bajo el cursor y la isla temblaría). Se dibuja un fantasma en una capa de pantalla completa y
+    // al soltar la ventana salta al sitio nuevo.
+    property bool dragging: false
+    property bool settling: false          // soltada, esperando a que el daemon confirme el sitio nuevo
+    property real dragLeft: 0
+    property real dragTop: 0
+    onPlaceChanged: settling = false
+    Timer { id: settleT; interval: 900; onTriggered: win.settling = false }
+    readonly property real baseTop: 40                                              // bajo Waybar
+    margins {
+        top: win.settling ? win.dragTop : win.baseTop + (win.place.y || 0)
+        left: win.settling ? win.dragLeft : Math.round(win.room * win.pos / 100)
+    }
+    visible: !win.place.off                                                          // `elyares-ctl hide`
+    // El monitor enfocado (o el de la isla fijada): solo se cambia de pantalla cuando se sabe cuál es.
+    readonly property var targetScreen: {
+        for (const s of Quickshell.screens) if (s.name === win.place.monitor) return s
+        return null
+    }
+    Binding { target: win; property: "screen"; value: win.targetScreen; when: win.targetScreen !== null }
     implicitWidth: 640
-    implicitHeight: win.shown || pill.height > 60 ? 420 : 48     // cerrada, la capa es una tira: menos que pintar en cada cuadro de la animación
+    implicitHeight: win.shown || pill.height > 60 ? (win.shown && win.panel === "chat" ? 660 : 420) : 48     // cerrada, la capa es una tira: menos que pintar en cada cuadro de la animación
     color: "transparent"
     mask: Region { item: pill }
+
+    PanelWindow {
+        id: ghost
+        visible: win.dragging
+        screen: win.screen
+        WlrLayershell.namespace: "elyares-ghost"
+        WlrLayershell.layer: WlrLayer.Overlay
+        exclusionMode: ExclusionMode.Ignore
+        anchors { top: true; left: true; right: true; bottom: true }
+        color: "transparent"
+        mask: Region {}                                  // no recibe el ratón: solo se ve
+        Rectangle {
+            x: win.dragLeft + (win.implicitWidth - pill.width) / 2
+            y: win.dragTop
+            width: pill.width; height: pill.height; radius: 26
+            color: Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.18)
+            border.width: 2; border.color: win.accent
+        }
+    }
 
     // ── el tema de Omarchy ────────────────────────────────────────────────
     property color bg: "#161a20"
@@ -107,7 +151,7 @@ PanelWindow {
     onPanelChanged: if (open) win.send("panel", 0, { name: panel })
     property string panel: Quickshell.env("ELYARES_PANEL") || "sesiones"           // sesiones | pomodoro | spotify | usage | git
     readonly property bool asking: !!snap.view.ask
-    readonly property bool shown: open || asking          // un permiso la abre solo
+    readonly property bool shown: open || asking || !!snap.pinned || !!win.place.expanded   // un permiso la abre solo; `elyares-ctl open` y fijar también
     Timer { id: openT; interval: 120; onTriggered: win.open = true }
     Timer { id: closeT; interval: 400; onTriggered: if (!chatView.typing || win.panel !== "chat") win.open = false }
 
@@ -116,8 +160,9 @@ PanelWindow {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.horizontalCenterOffset: 0
-        width: win.shown ? 560 : 260
-        height: win.asking ? 118 : win.open ? win.panel === "chat" ? 310 : panel !== "sesiones" ? 232 : Math.min(420, 84 + 88 * Math.max(1, snap.sessions.length)) : 40
+        width: win.shown ? (win.shown && win.panel === "chat" ? 600 : 560) : win.place.compact ? 190 : 260
+        opacity: win.dragging ? 0.35 : 1
+        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : panel !== "sesiones" ? 232 : Math.min(420, 84 + 88 * Math.max(1, snap.sessions.length)) : 40
         radius: 26
         color: Qt.rgba(win.bg.r, win.bg.g, win.bg.b, win.light ? 0.93 : 0.5)   // un tema claro no puede ser vidrio: el texto oscuro no se lee
         border.width: win.view.ask ? 2 : 1
@@ -126,6 +171,19 @@ PanelWindow {
 
         Behavior on width { SpringAnimation { spring: win.shown ? 4.2 : 7; damping: win.shown ? 0.26 : 1.0; epsilon: 0.25 } }
         Behavior on height { SpringAnimation { spring: win.shown ? 4.2 : 7; damping: win.shown ? 0.26 : 1.0; epsilon: 0.25 } }
+
+        // El color del agente que se ve, como un velo que sube desde abajo (como el de las tarjetas de la isla de GTK).
+        Rectangle {
+            id: wash
+            anchors.fill: parent; radius: pill.radius
+            property color tone: win.asking ? "#ff4d5e" : win.best && win.best.accent ? win.best.accent : win.accent
+            Behavior on tone { ColorAnimation { duration: 300 } }
+            visible: win.shown || win.asking
+            gradient: Gradient {
+                GradientStop { position: 0.35; color: Qt.rgba(wash.tone.r, wash.tone.g, wash.tone.b, 0) }
+                GradientStop { position: 1.0; color: Qt.rgba(wash.tone.r, wash.tone.g, wash.tone.b, win.light ? 0.16 : 0.20) }
+            }
+        }
 
         SequentialAnimation {                          // la sacudida de un permiso nuevo
             id: shake
@@ -143,13 +201,44 @@ PanelWindow {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: event => {
                 const now = Date.now()
-                if (snap.sessions.length < 2 || now - pill.lastWheel < 250 || !event.angleDelta.y) return
+                if (win.panel === "chat" || snap.sessions.length < 2 || now - pill.lastWheel < 250 || !event.angleDelta.y) return   // en el chat la rueda es del scroll
                 pill.lastWheel = now
                 win.send("tab", event.angleDelta.y < 0 ? 1 : -1)
             }
         }
+        // Alt + arrastrar (con el botón del medio o el izquierdo) mueve la isla por toda la pantalla (como en la de GTK); al soltar se guarda en el daemon.
+        DragHandler {
+            id: mover
+            target: null
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            acceptedModifiers: Qt.AltModifier
+            // Le gana a lo que haya debajo (el texto seleccionable del chat, los botones): Alt + arrastrar siempre es mover.
+            grabPermissions: PointerHandler.CanTakeOverFromAnything
+            property real startLeft: 0
+            property real startTop: 0
+            onActiveChanged: {
+                if (active) {
+                    startLeft = win.margins.left; startTop = win.margins.top
+                    win.dragLeft = startLeft; win.dragTop = startTop
+                    win.dragging = true
+                } else if (win.dragging) {
+                    const where = win.room > 0 ? Math.round(win.dragLeft * 1000 / win.room) / 10 : 50
+                    win.send("move", 0, { where: where, y: Math.round(win.dragTop - win.baseTop) })
+                    win.settling = true; settleT.restart()
+                    win.dragging = false
+                }
+            }
+            // La ventana no se mueve mientras dura (se dibuja un fantasma), así que las coordenadas de la escena son estables.
+            onCentroidChanged: {
+                if (!active) return
+                const dx = centroid.scenePosition.x - centroid.scenePressPosition.x
+                const dy = centroid.scenePosition.y - centroid.scenePressPosition.y
+                win.dragLeft = Math.max(0, Math.min(win.room, startLeft + dx))
+                win.dragTop = Math.max(win.baseTop, Math.min((win.screen ? win.screen.height : 1080) - 48, startTop + dy))
+            }
+        }
         // El clic del medio fija o suelta la isla, como en la de Python.
-        TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: win.send("pin") }
+        TapHandler { acceptedButtons: Qt.MiddleButton; acceptedModifiers: Qt.NoModifier; onTapped: win.send("pin") }
 
         HoverHandler {
             onHoveredChanged: { if (hovered) { closeT.stop(); openT.start() } else { openT.stop(); closeT.start() } }
@@ -224,7 +313,7 @@ PanelWindow {
         // abierta: una tarjeta por sesión, con su equipo
         Row {                                            // las pestañas: sesiones y los cuatro paneles
             x: 16; y: 46; spacing: 4
-            visible: win.open && !win.asking
+            visible: win.shown && !win.asking
             Repeater {
                 model: [{ k: "sesiones", t: "Sesiones" }, { k: "pomodoro", t: "Pomodoro" }, { k: "spotify", t: "Spotify" },
                         { k: "usage", t: "Consumo" }, { k: "git", t: "Git" }, { k: "chat", t: "Chat" }, { k: "flows", t: "Flujos" }, { k: "containers", t: "Docker" }, { k: "servers", t: "SSH" }]
@@ -239,23 +328,25 @@ PanelWindow {
         }
         PanelView {
             x: 16; y: 84; width: pill.width - 32; height: 140
-            visible: win.open && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "flows"
+            visible: win.shown && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "flows"
             which: win.panel; info: snap.panels ? snap.panels : ({}); fg: win.fg; accent: win.accent
             onSpotifyAction: action => win.send("spotify", 0, { action: action })
             onServerOpen: alias => win.send("server", 0, { alias: alias })
         }
         ChatView {
             id: chatView
-            x: 16; y: 84; width: pill.width - 32; height: 210
-            visible: win.open && !win.asking && win.panel === "chat"
+            x: 16; y: 84; width: pill.width - 32; height: pill.height - 100
+            visible: win.shown && !win.asking && win.panel === "chat"
             chat: snap.panels && snap.panels.chat ? snap.panels.chat : ({})
             fg: win.fg; accent: win.accent; bg: win.bg
+            agent: snap.panels && snap.panels.chat && snap.panels.chat.accent ? snap.panels.chat.accent : (win.best && win.best.accent ? win.best.accent : win.accent)
+            onChoose: (what, value) => win.send("say_" + what, 0, { text: value })
             onSend: text => win.send("say", 0, { text: text })
             onStop: win.send("say_stop")
         }
         FlowsView {
             x: 16; y: 84; width: pill.width - 32; height: 140
-            visible: win.open && !win.asking && win.panel === "flows"
+            visible: win.shown && !win.asking && win.panel === "flows"
             flows: snap.panels && snap.panels.flows ? snap.panels.flows : ({})
             fg: win.fg; accent: win.accent; bg: win.bg
             onRun: name => win.send("flow_run", 0, { name: name })
@@ -266,7 +357,7 @@ PanelWindow {
             width: pill.width - 32
             spacing: 8
             visible: !win.asking && win.panel === "sesiones"
-            opacity: win.open ? 1 : 0
+            opacity: win.shown ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 220 } }
             Repeater {
                 model: snap.sessions
@@ -279,6 +370,15 @@ PanelWindow {
                     border.color: current ? Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.7) : "transparent"
                     readonly property color accent: modelData.accent ? modelData.accent : win.accent
                     Behavior on color { ColorAnimation { duration: 160 } }
+                    Rectangle {                                  // el velo del personaje: sube desde abajo mientras trabaja o espera
+                        anchors.fill: parent; radius: parent.radius
+                        visible: modelData.state !== "idle"
+                        opacity: card.current ? 1 : 0.6
+                        gradient: Gradient {
+                            GradientStop { position: 0.3; color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0) }
+                            GradientStop { position: 1.0; color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.34) }
+                        }
+                    }
                     Rectangle {                                  // el color del personaje y el estado
                         x: 10; y: 12; width: 4; height: 22; radius: 2; color: card.accent
                     }
@@ -311,7 +411,8 @@ PanelWindow {
                             delegate: Rectangle {
                                 visible: modelData.busy || modelData.role === "engineer"   // los quietos no caben ni importan
                                 width: label.width + 16; height: 20; radius: 10
-                                color: modelData.busy ? Qt.rgba(0.2, 0.82, 0.5, 0.22) : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06)
+                                color: modelData.busy ? Qt.rgba(chipTone.r, chipTone.g, chipTone.b, 0.30) : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06)
+                                readonly property color chipTone: modelData.accent ? modelData.accent : win.accent
                                 Rectangle {
                                     x: 6; y: 7; width: 6; height: 6; radius: 3
                                     color: modelData.accent ? modelData.accent : win.accent
