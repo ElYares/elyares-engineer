@@ -4,6 +4,9 @@ necesita para dibujarla, sin GTK ni Cairo. Todo es JSON: números, cadenas, list
 Es el contrato entre el daemon (la lógica de `state.py`) y quien dibuja. Los tiempos van en segundos
 desde que empezó (`since_s`), no como reloj, para que no dependan de la máquina que los lee.
 """
+import os
+import time
+
 from . import mascot, state
 
 VERSION = 1
@@ -17,6 +20,55 @@ def member(m, now):
     }
 
 
+_branches = {}      # cwd -> (cuándo se miró, rama)
+
+
+def branch_of(cwd):
+    """La rama git de una carpeta, leyendo `.git/HEAD` (sin lanzar git); '' si no es un repo. Se mira cada 5 s."""
+    hit = _branches.get(cwd)
+    if hit and time.monotonic() - hit[0] < 5:
+        return hit[1]
+    found, here = '', cwd
+    while cwd and here and here != '/':
+        dot = os.path.join(here, '.git')
+        try:
+            if os.path.isfile(dot):                 # un worktree: `gitdir: <ruta>`
+                with open(dot) as f:
+                    target = f.read().strip().removeprefix('gitdir:').strip()
+                dot = target if os.path.isabs(target) else os.path.join(here, target)
+            if os.path.isdir(dot):
+                with open(os.path.join(dot, 'HEAD')) as f:
+                    head = f.read().strip()
+                found = head.removeprefix('ref: refs/heads/') if head.startswith('ref:') else head[:7]
+                break
+        except OSError:
+            break
+        here = os.path.dirname(here)
+    _branches[cwd] = (time.monotonic(), found)
+    return found
+
+
+def group_of(s, now):
+    """En qué grupo de la pestaña Sesiones va: 'wait' (espera algo de ti), 'work' (trabajando) o 'rest' (en reposo).
+    Sigue el orden de `Model.view`, así que las filas ya vienen agrupadas."""
+    if s.ask is not None or s.state in ('permission', 'waiting', 'done'):
+        return 'wait'
+    if s.state == 'alert':
+        if now - s.changed < state.ALERT_OPEN_SECS:
+            return 'wait'
+        return 'work' if s.tone == 'run' else 'rest'
+    return 'work' if s.state == 'working' else 'rest'
+
+
+def steps_of(s, now, keep=12):
+    """Lo que hizo la sesión, del más viejo al más nuevo: [{text, ago_s}]. Con el turno acabado queda al menos cómo
+    terminó. Los pasos de un subagente van aparte, en su `member`."""
+    steps = [(t, w) for t, w in s.steps if t]
+    if s.detail and (not steps or steps[-1][0] != s.detail):
+        steps.append((s.detail, s.changed))
+    return [{'text': str(t)[:200], 'ago_s': round(max(0.0, now - w), 1)} for t, w in steps[-keep:]]
+
+
 def session(s, now):
     """Una sesión (o una alerta) con su equipo."""
     lead = s.lead
@@ -27,6 +79,11 @@ def session(s, now):
         'asking': s.ask is not None, 'ask_tool': s.ask_tool,
         'alert': s.state == 'alert', 'tone': s.tone, 'tint': s.tint, 'label': s.label,
         'since_s': round(now - s.started, 1) if s.started else 0.0,
+        'state_s': round(now - s.changed, 1), 'group': group_of(s, now), 'cwd': state.tilde(s.cwd) if s.cwd else '',
+        'branch': branch_of(s.cwd) if s.cwd and s.state != 'alert' else '', 'blocked': s.blocked, 'pane': s.pane,
+        'kind': s.kind, 'reply': s.reply, 'steps': steps_of(s, now), 'where': s.where, 'note': s.note,
+        'lines': [str(x)[:300] for x in s.lines[:8]], 'actions': [{'label': a.get('label', ''), 'chat': bool(a.get('chat'))} for a in s.actions] if s.card else [],
+        'card': s.card,
         'team': [member(m, now) for m in s.team()],
     }
 

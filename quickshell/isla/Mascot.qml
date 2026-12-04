@@ -12,12 +12,26 @@ Item {
     property string role: "engineer"       // qué gorra lleva
     readonly property color hat: Qt.darker(body, 1.5)
 
-    implicitWidth: 26; implicitHeight: 26
+    // Con `sprites` (la carpeta que el daemon llena con los monos de la v2) se muestra el personaje de verdad; sin ella,
+    // el dibujo sencillo de abajo.
+    property string sprites: ""
+    readonly property string frame: pet === "working" || pet === "permission" || pet === "done" ? pet : "idle"
+
+    implicitWidth: 26; implicitHeight: sprites ? 30 : 26
 
     readonly property bool lively: motion && pet !== "idle"
 
+    Image {
+        visible: root.sprites !== ""
+        anchors.fill: parent
+        y: root.lively && root.pet === "working" && figure.beat ? -1.5 : 0
+        source: root.sprites ? "file://" + root.sprites + "/" + root.role + "-" + root.frame + "-28.png" : ""
+        fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true; asynchronous: true
+    }
+
     Item {
         id: figure
+        visible: root.sprites === ""
         anchors.fill: parent
         // Nada se anima cuadro a cuadro: un cuadro por cada pulso (2 Hz) cuesta una fracción de lo que costaría
         // una animación suave, y la isla está siempre a la vista. Trabajar la hace saltar; un permiso, parpadear más rápido.

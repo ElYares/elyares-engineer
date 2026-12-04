@@ -153,6 +153,9 @@ PanelWindow {
     property bool open: false
     onOpenChanged: win.send("panel", 0, { name: open ? panel : "" })       // el daemon solo lee el panel que se ve
     onPanelChanged: if (open) win.send("panel", 0, { name: panel })
+    property bool showRest: false                     // «En reposo» entero, o solo las 3 últimas
+    readonly property int restCount: { let n = 0; for (let i = 0; i < snap.sessions.length; i++) if (snap.sessions[i].group === "rest") n++; return n }
+    property string openSid: ""                       // la sesión con su detalle abierto en Sesiones
     property string panel: Quickshell.env("ELYARES_PANEL") || "sesiones"           // sesiones | pomodoro | spotify | usage | git
     readonly property bool asking: !!snap.view.ask
     readonly property bool shown: open || asking || !!snap.pinned || !!win.place.expanded   // un permiso la abre solo; `elyares-ctl open` y fijar también
@@ -166,7 +169,7 @@ PanelWindow {
         anchors.horizontalCenterOffset: 0
         width: win.shown ? (win.shown && win.panel === "chat" ? 600 : 560) : win.place.compact ? 190 : 260
         opacity: win.dragging ? 0.35 : 1
-        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : win.panel === "projects" ? 460 : panel !== "sesiones" ? 232 : Math.min(420, 84 + 88 * Math.max(1, snap.sessions.length)) : 40
+        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : win.panel === "projects" ? 460 : panel !== "sesiones" ? 232 : Math.min(460, 78 + 12 + Math.max(40, rows.height)) : 40
         radius: 26
         color: Qt.rgba(win.bg.r, win.bg.g, win.bg.b, win.light ? 0.93 : 0.5)   // un tema claro no puede ser vidrio: el texto oscuro no se lee
         border.width: win.view.ask ? 2 : 1
@@ -250,7 +253,8 @@ PanelWindow {
 
         // la cabecera: un punto con el color del gesto, el título y el contexto de la sesión
         Mascot {
-            x: 12; y: 7
+            x: 12; y: 5
+            sprites: snap.panels && snap.panels.sprites ? snap.panels.sprites : ""
             pet: win.view.pet
             role: win.best && win.best.role ? win.best.role : "engineer"
             body: win.best && win.best.accent ? win.best.accent : win.accent
@@ -356,9 +360,13 @@ PanelWindow {
             visible: win.shown && !win.asking && win.panel === "chat"
             chat: snap.panels && snap.panels.chat ? snap.panels.chat : ({})
             fg: win.fg; accent: win.accent; bg: win.bg
+            sprites: snap.panels && snap.panels.sprites ? snap.panels.sprites : ""
             agent: snap.panels && snap.panels.chat && snap.panels.chat.accent ? snap.panels.chat.accent : (win.best && win.best.accent ? win.best.accent : win.accent)
             onChoose: (what, value) => win.send("say_" + what, 0, { text: value })
             onSend: text => win.send("say", 0, { text: text })
+            onAttach: path => win.send("say_attach", 0, { text: path })
+            onPaste: win.send("say_paste")
+            onWord: w => win.send("say_word", 0, { text: w })
             onStop: win.send("say_stop")
         }
         FlowsView {
@@ -369,80 +377,242 @@ PanelWindow {
             onRun: name => win.send("flow_run", 0, { name: name })
             onStop: win.send("flow_stop")
         }
-        Column {
-            x: 16; y: 80
-            width: pill.width - 32
-            spacing: 8
+        // ── Sesiones: agrupadas por urgencia (esperan algo de ti · trabajando · en reposo) ──
+        // Las filas que actúan miden 52 px; las quietas, 28. El daemon ya las manda en ese orden: aquí solo se
+        // pintan los encabezados cuando cambia el grupo.
+        Flickable {
+            id: list
+            x: 16; y: 78; width: pill.width - 32; height: pill.height - 78 - 12
             visible: !win.asking && win.panel === "sesiones"
             opacity: win.shown ? 1 : 0
+            clip: true; contentWidth: width; contentHeight: rows.height
+            boundsBehavior: Flickable.StopAtBounds
             Behavior on opacity { NumberAnimation { duration: 220 } }
-            Repeater {
-                model: snap.sessions
-                delegate: Rectangle {
-                    id: card
-                    readonly property bool current: index === win.bestIndex
-                    width: parent.width; height: 80; radius: 14
-                    color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, current ? 0.10 : 0.05)
-                    border.width: 1
-                    border.color: current ? Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.7) : "transparent"
-                    readonly property color accent: modelData.accent ? modelData.accent : win.accent
-                    Behavior on color { ColorAnimation { duration: 160 } }
-                    Rectangle {                                  // el velo del personaje: sube desde abajo mientras trabaja o espera
-                        anchors.fill: parent; radius: parent.radius
-                        visible: modelData.state !== "idle"
-                        opacity: card.current ? 1 : 0.6
-                        gradient: Gradient {
-                            GradientStop { position: 0.3; color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0) }
-                            GradientStop { position: 1.0; color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.34) }
+            readonly property var titles: ({ wait: "Esperan algo de ti", work: "Trabajando", rest: "En reposo" })
+            function glyph(m) {                      // la forma dice el estado aunque no se vea el color
+                return m.state === "permission" ? "▲" : m.state === "waiting" ? "◐" : m.state === "done" ? "✔"
+                     : m.state === "working" ? "●" : m.state === "alert" ? (m.reply ? "✔" : m.tone === "ok" ? "✔" : m.tone === "info" ? "ℹ" : "✖") : "○"
+            }
+            function tone(m) {                       // «terminó» de un agente va con su color, no en rojo como un permiso
+                return m.state === "alert" && m.reply ? (m.accent ? m.accent : win.accent) : win.stateColor(m.state)
+            }
+            function ago(s) { return s < 60 ? Math.round(s) + " s" : s < 3600 ? Math.round(s / 60) + " min" : Math.floor(s / 3600) + " h " + Math.round((s % 3600) / 60) + " min" }
+            function twin(m) {                       // dos sesiones del mismo proyecto y rama: se distinguen por su id
+                let n = 0
+                for (let i = 0; i < snap.sessions.length; i++) if (snap.sessions[i].proj === m.proj && snap.sessions[i].branch === m.branch) n++
+                return n > 1
+            }
+            Column {
+                id: rows
+                width: list.width
+                spacing: 4
+                Text {                               // nada que mostrar: conectando, o de verdad sin sesiones
+                    visible: !snap.sessions.length
+                    width: parent.width; topPadding: 20; horizontalAlignment: Text.AlignHCenter
+                    color: win.fg; opacity: 0.6; font.pixelSize: 13
+                    text: win.online ? "Sin sesiones activas" : "Conectando con elyares-engineer…"
+                }
+                Repeater {
+                    model: snap.sessions
+                    delegate: Column {
+                        id: item
+                        width: rows.width
+                        spacing: 4
+                        readonly property var prev: index > 0 ? snap.sessions[index - 1] : null
+                        readonly property bool head: !prev || prev.group !== modelData.group
+                        readonly property int restIdx: { let n = 0; for (let i = 0; i < index; i++) if (snap.sessions[i].group === "rest") n++; return n }
+                        // En reposo caben 3: las demás son sesiones viejas de la misma carpeta y se abren con «Ver más»
+                        visible: modelData.group !== "rest" || restIdx < 3 || win.showRest || win.openSid === modelData.sid || index === win.bestIndex
+                        readonly property bool active: modelData.group !== "rest"
+                        Text {
+                            visible: item.head
+                            topPadding: index > 0 ? 8 : 0; leftPadding: 4
+                            color: win.fg; opacity: 0.55; font.pixelSize: 11; font.bold: true; font.letterSpacing: 0.6
+                            text: (list.titles[modelData.group] || "Sesiones").toUpperCase()
                         }
-                    }
-                    Rectangle {                                  // el color del personaje y el estado
-                        x: 10; y: 12; width: 4; height: 22; radius: 2; color: card.accent
-                    }
-                    Rectangle {
-                        x: 22; y: 17; width: 12; height: 12; radius: 6
-                        color: win.stateColor(modelData.state)
-                    }
-                    Text {
-                        x: 42; y: 10; width: parent.width - 52 - ctx.width
-                        elide: Text.ElideRight; color: win.fg; font.pixelSize: 14; font.bold: true
-                        text: modelData.proj + "  ·  " + (modelData.tool ? modelData.tool : modelData.state)
-                    }
-                    Text {
-                        id: ctx
-                        anchors.right: parent.right; anchors.rightMargin: 12; y: 11
-                        visible: modelData.context >= 1
-                        color: modelData.context >= 90 ? "#ff4d5e" : modelData.context >= 70 ? "#ff9f43" : win.fg
-                        font.pixelSize: 12
-                        text: Math.round(modelData.context) + "%"
-                    }
-                    Text {
-                        x: 42; y: 30; width: parent.width - 56
-                        elide: Text.ElideRight; color: win.fg; opacity: 0.6; font.pixelSize: 12
-                        text: modelData.detail
-                    }
-                    Flow {
-                        x: 12; y: 52; width: parent.width - 24; spacing: 6
-                        Repeater {
-                            model: modelData.team
-                            delegate: Rectangle {
-                                visible: modelData.busy || modelData.role === "engineer"   // los quietos no caben ni importan
-                                width: label.width + 16; height: 20; radius: 10
-                                color: modelData.busy ? Qt.rgba(chipTone.r, chipTone.g, chipTone.b, 0.30) : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06)
-                                readonly property color chipTone: modelData.accent ? modelData.accent : win.accent
-                                Rectangle {
-                                    x: 6; y: 7; width: 6; height: 6; radius: 3
-                                    color: modelData.accent ? modelData.accent : win.accent
-                                    opacity: modelData.busy ? 1 : 0.5
+                        Rectangle {
+                            id: card
+                            readonly property bool current: index === win.bestIndex
+                            readonly property color accent: modelData.accent ? modelData.accent : win.accent
+                            width: parent.width; height: item.active ? 52 : 28; radius: item.active ? 12 : 8
+                            color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, current ? 0.11 : item.active ? 0.06 : 0.03)
+                            border.width: 1
+                            border.color: current ? Qt.rgba(accent.r, accent.g, accent.b, 0.7) : "transparent"
+                            Behavior on color { ColorAnimation { duration: 160 } }
+                            Rectangle {              // el velo del personaje, solo si espera o trabaja
+                                anchors.fill: parent; radius: parent.radius
+                                visible: item.active
+                                gradient: Gradient {
+                                    GradientStop { position: 0.4; color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0) }
+                                    GradientStop { position: 1.0; color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, modelData.group === "wait" ? 0.30 : 0.16) }
                                 }
+                            }
+                            Rectangle { x: 0; y: 8; width: 3; height: parent.height - 16; radius: 1.5; color: card.accent }
+                            Text {                   // el estado: forma y color
+                                x: 12; y: item.active ? 8 : 5; width: 18; horizontalAlignment: Text.AlignHCenter
+                                color: list.tone(modelData); font.pixelSize: 14
+                                text: list.glyph(modelData)
+                            }
+                            Text {                   // proyecto · rama (y el id si hay dos iguales)
+                                x: 36; y: item.active ? 7 : 5; width: parent.width - 36 - right.width - 14
+                                elide: Text.ElideRight; color: win.fg; font.pixelSize: item.active ? 14 : 12
+                                textFormat: Text.StyledText
+                                text: "<b>" + modelData.proj + "</b>" + (modelData.branch ? "  <font color='" + Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.6) + "'>⎇ " + modelData.branch + "</font>" : "")
+                                      + (list.twin(modelData) ? "  <font color='" + Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.5) + "'>#" + modelData.sid.slice(0, 4) + "</font>" : "")
+                            }
+                            Row {                    // a la derecha: cuánto lleva así y lo lleno que va el contexto
+                                id: right
+                                anchors.right: parent.right; anchors.rightMargin: 12; y: item.active ? 8 : 6
+                                spacing: 8
+                                Text { color: win.fg; opacity: 0.6; font.pixelSize: 12; visible: modelData.state_s >= 5; text: list.ago(modelData.state_s) }
                                 Text {
-                                    id: label
-                                    x: 16; anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData.role; color: win.fg; font.pixelSize: 11; opacity: modelData.busy ? 1 : 0.55
+                                    visible: modelData.context >= 1
+                                    color: modelData.context >= 90 ? "#ff4d5e" : modelData.context >= 70 ? "#ff9f43" : win.fg
+                                    opacity: modelData.context >= 70 ? 1 : 0.6; font.pixelSize: 12
+                                    text: Math.round(modelData.context) + " %"
+                                }
+                            }
+                            Text {                   // lo que hace ahora (o lo que pide)
+                                visible: item.active
+                                x: 36; y: 29; width: parent.width - 48 - team.width
+                                elide: Text.ElideRight; color: win.fg; opacity: 0.7; font.pixelSize: 12
+                                text: modelData.asking ? "Pide permiso" + (modelData.ask_tool ? " · " + modelData.ask_tool : "")
+                                                       + (modelData.blocked ? " · de " + modelData.blocked : "")
+                                    : (modelData.tool ? modelData.tool + (modelData.detail ? " · " : "") : "") + modelData.detail
+                            }
+                            Row {                    // los subagentes que trabajan ahora
+                                id: team
+                                visible: item.active
+                                anchors.right: parent.right; anchors.rightMargin: 12; y: 30
+                                spacing: 4
+                                Repeater {
+                                    model: modelData.team
+                                    delegate: Rectangle {
+                                        visible: modelData.busy && modelData.role !== "engineer"
+                                        width: visible ? tl.width + 14 : 0; height: 16; radius: 8
+                                        readonly property color tone: modelData.accent ? modelData.accent : win.accent
+                                        color: Qt.rgba(tone.r, tone.g, tone.b, 0.30)
+                                        Text { id: tl; x: 7; anchors.verticalCenter: parent.verticalCenter; color: win.fg; font.pixelSize: 10; text: modelData.role }
+                                    }
+                                }
+                            }
+                            MouseArea {              // clic: ver esa sesión y abrir o cerrar su detalle
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (modelData.reply && modelData.actions && modelData.actions.length && modelData.actions[0].chat) {   // «ver respuesta»: directo al chat
+                                        win.send("act", 0, { sid: modelData.sid, key: 0 }); win.panel = "chat"
+                                    } else {
+                                        win.openSid = win.openSid === modelData.sid ? "" : modelData.sid; win.send("tab", modelData.sid)
+                                    }
                                 }
                             }
                         }
+                        // El detalle de la abierta: lo que hace (trabajando), lo que hizo (acabó, en orden) o los botones
+                        // de lo que espera (permiso: Permitir/Denegar o ir a su chat; aviso: sus botones).
+                        Rectangle {
+                            id: detail
+                            readonly property var m: modelData
+                            readonly property var steps: modelData.steps || []
+                            readonly property bool shown: win.openSid === modelData.sid
+                            visible: shown
+                            width: parent.width; height: shown ? detailCol.implicitHeight + 24 : 0; radius: 12
+                            color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.07)
+                            border.width: 1; border.color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.35)
+                            component Btn: Rectangle {
+                                property string label: ""
+                                property bool primary: false
+                                signal tapped()
+                                height: 26; width: bl.width + 24; radius: 13
+                                color: primary ? win.accent : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.12)
+                                Text { id: bl; anchors.centerIn: parent; font.pixelSize: 12; font.bold: parent.primary; color: parent.primary ? win.bg : win.fg; text: parent.label }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.tapped() }
+                            }
+                            Column {
+                                id: detailCol
+                                x: 14; y: 12; width: parent.width - 28; spacing: 8
+                                Text {               // dónde: carpeta y rama
+                                    width: parent.width; elide: Text.ElideMiddle; color: win.fg; opacity: 0.6; font.pixelSize: 11
+                                    visible: !!detail.m.cwd
+                                    text: detail.m.cwd + (detail.m.branch ? "  ·  ⎇ " + detail.m.branch : "")
+                                }
+                                // permiso
+                                Column {
+                                    visible: !!detail.m.asking; width: parent.width; spacing: 8
+                                    Text { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; color: win.fg; font.pixelSize: 13
+                                           text: (detail.m.ask_tool ? detail.m.ask_tool + ": " : "") + detail.m.tool + (detail.m.blocked ? "   (lo pide " + detail.m.blocked + ")" : "") }
+                                    Row {
+                                        spacing: 8
+                                        Btn { label: "Denegar"; onTapped: win.send("deny", 0, { sid: detail.m.sid }) }
+                                        Btn { label: "Permitir"; primary: true; onTapped: win.send("allow", 0, { sid: detail.m.sid }) }
+                                        Btn { label: "Ir al chat"; onTapped: { win.send("tab", detail.m.sid); win.panel = "chat" } }
+                                    }
+                                }
+                                // aviso con ficha (una alerta): su detalle y sus botones
+                                Column {
+                                    visible: !detail.m.asking && !!detail.m.card; width: parent.width; spacing: 6
+                                    Text { visible: !!detail.m.where; width: parent.width; elide: Text.ElideRight; color: win.fg; font.pixelSize: 12; font.bold: true
+                                           text: detail.m.where + (detail.m.note ? "   " + detail.m.note : "") }
+                                    Repeater {
+                                        model: detail.m.lines
+                                        delegate: Text { width: detailCol.width; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight; color: win.fg; opacity: 0.8; font.pixelSize: 12; text: modelData }
+                                    }
+                                    Row {
+                                        spacing: 8
+                                        Btn { label: "Descartar"; onTapped: win.send("act", 0, { sid: detail.m.sid, key: "dismiss" }) }
+                                        Repeater {
+                                            model: detail.m.actions
+                                            delegate: Btn { label: modelData.label; primary: index === 0
+                                                            onTapped: { win.send("act", 0, { sid: detail.m.sid, key: index }); if (modelData.chat) { win.openSid = ""; win.panel = "chat" } } }
+                                        }
+                                    }
+                                }
+                                // la línea de tiempo: lo que hizo, del más viejo al más nuevo; el último es «ahora» si trabaja
+                                Column {
+                                    visible: !detail.m.asking && !detail.m.card; width: parent.width; spacing: 0
+                                    Text { color: win.fg; opacity: 0.55; font.pixelSize: 11; font.bold: true; bottomPadding: 6
+                                           text: detail.m.group === "work" ? "AHORA" : detail.m.state === "done" ? "LO QUE HIZO" : "LO ÚLTIMO" }
+                                    Text { visible: !detail.steps.length; color: win.fg; opacity: 0.55; font.pixelSize: 12; text: "Sin pasos registrados todavía" }
+                                    Repeater {
+                                        model: detail.steps
+                                        delegate: Item {
+                                            readonly property bool last: index === detail.steps.length - 1
+                                            width: detailCol.width; height: Math.max(22, stepText.implicitHeight + 6)
+                                            Rectangle { x: 4; y: index === 0 ? 10 : 0; width: 1; height: parent.height - (index === 0 ? 10 : 0) - (last ? parent.height - 10 : 0)
+                                                        color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.25) }
+                                            Rectangle { x: 0; y: 6; width: 9; height: 9; radius: 4.5
+                                                        color: last && detail.m.group === "work" ? win.stateColor("working") : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, last ? 0.8 : 0.35) }
+                                            Text { id: stepText; x: 20; y: 3; width: parent.width - 20 - 64; elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.Wrap
+                                                   color: win.fg; opacity: last ? 1 : 0.7; font.pixelSize: 12; text: modelData.text }
+                                            Text { anchors.right: parent.right; y: 4; color: win.fg; opacity: 0.5; font.pixelSize: 11
+                                                   text: modelData.ago_s < 5 ? "ahora" : "hace " + list.ago(modelData.ago_s) }
+                                        }
+                                    }
+                                    Row {            // los subagentes que trabajan ahora
+                                        topPadding: 8; spacing: 4
+                                        visible: detail.m.group === "work"
+                                        Repeater {
+                                            model: detail.m.team
+                                            delegate: Rectangle {
+                                                visible: modelData.busy && modelData.role !== "engineer"
+                                                width: visible ? sl.width + 14 : 0; height: 18; radius: 9
+                                                readonly property color tone: modelData.accent ? modelData.accent : win.accent
+                                                color: Qt.rgba(tone.r, tone.g, tone.b, 0.30)
+                                                Text { id: sl; x: 7; anchors.verticalCenter: parent.verticalCenter; color: win.fg; font.pixelSize: 10; text: modelData.role + (modelData.detail ? " · " + modelData.detail : "") }
+                                            }
+                                        }
+                                    }
+                                }
+                                Btn { visible: !detail.m.asking && !detail.m.card; label: "Ir al chat"; onTapped: { win.send("tab", detail.m.sid); win.panel = "chat" } }
+                            }
+                        }
                     }
+                }
+                Text {                               // abrir o cerrar las que pasan de 3 en reposo
+                    visible: win.restCount > 3
+                    width: parent.width; topPadding: 4; horizontalAlignment: Text.AlignHCenter
+                    color: win.fg; opacity: 0.6; font.pixelSize: 12
+                    text: win.showRest ? "Ver menos" : "Ver " + (win.restCount - 3) + " más en reposo"
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.showRest = !win.showRest }
                 }
             }
         }

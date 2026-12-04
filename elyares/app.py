@@ -83,7 +83,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
-from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
+from . import (actions, attach, sprites, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
                moreview, panels, pomodoroview, pomoisland, preview, prefsview, projectview, remote, servers, settings, serversview, snapshot, sound, sources, spotify, spotifyview, state, store, terminal, testrun, theme, themes, themeview, uisock, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
 from . import chat as chat_mod  # noqa: E402
@@ -439,6 +439,12 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         self.ui.start()                 # el estado de la isla, para quien la dibuje por fuera
         self.panels, self.ui_panels, self.ui_want, self.ui_last_place = panels.Panels(), None, '', None
         self.ui_agent = ''              # con quién habla el chat de QML ('' es el engineer)
+        self.ui_sprites = ''            # la carpeta con las imágenes de los monos para QML (aún no está lista: ''; ver `sprites`)
+        threading.Thread(target=self.ui_sprites_job, daemon=True).start()
+        self.ui_tray = attach.Tray()    # imágenes y documentos adjuntos al chat de QML (pegados o soltados)
+        self.ui_word = ''               # la palabra con «/», «@» o «#» que se escribe en el chat de QML
+        self.ui_project = ('', '')      # («#»: carpeta elegida, la sesión a la vista cuando se eligió)
+        self.ui_conv = 0                # cuál de sus conversaciones (la de siempre es la 0; las otras, «Otro chat»)
         GLib.timeout_add_seconds(1, self.poll_panels)
         hypr.listen(lambda name: GLib.idle_add(self.on_focused_monitor, name))
         Gdk.Display.get_default().get_monitors().connect('items-changed', self.on_monitors_changed)
@@ -586,17 +592,53 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         no lo hizo, o ''. Como «Permitir», no lo puede pedir un proceso lanzado por Claude: hablaría solo."""
         if not peer or 'claude' in peer:
             return 'el chat no se maneja desde una sesión de Claude'
-        shown = self.tab_session()
-        cwd = getattr(shown, 'cwd', '') if shown else ''
+        cwd = self.ui_cwd()
+        if order == 'say_word':             # lo que se escribe tras «/», «@» o «#»: la lista sale en el siguiente estado
+            self.ui_word = str(text)[:200]
+            return ''
+        if order == 'say_project':          # «#proyecto»: el chat pasa a la conversación de esa carpeta
+            shown = self.tab_session()
+            path = next((p.path for p in self.projects if p.key == text), '')
+            self.ui_project = (path, getattr(shown, 'cwd', '') if shown else '') if path else ('', '')
+            self.ui_word, self.ui_conv = '', 0
+            return '' if path else 'ese proyecto no existe'
         if not cwd:
             return 'no hay una sesión a la vista'
         if order == 'say_agent':
             if text not in ('', *AGENT_NAMES.values()):
                 return 'ese agente no existe'
-            self.ui_agent = text
+            self.ui_agent, self.ui_conv = text, 0
             return ''
-        c = self.chat_for(self.ui_agent, cwd)
-        if order == 'say_stop':
+        c = self.ui_current(cwd, create=True)
+        key = self.chat_key(c.agent, c.cwd)
+        family = self.ui_family(cwd)
+        if order == 'say_new':               # empezar de cero con el mismo agente, en el mismo lugar de la fila
+            c.close()
+            self.ui_forget(c)
+            more = self.chat_extra.get(key, [])
+            if c in more:
+                more[more.index(c)] = self.chat_make(c.agent, c.cwd)
+            else:
+                self.chats.pop(key, None)
+                self.chat_for(c.agent, c.cwd)
+        elif order == 'say_split':           # «Otro chat»: otra conversación al lado, sin tocar las que hay
+            if c.agent in chat_mod.SINGLE_AGENTS or len(family) >= chat_mod.MAX_CHATS:
+                return 'no cabe otra conversación con este agente'
+            self.chat_extra.setdefault(key, []).append(self.chat_make(c.agent, c.cwd))
+            self.ui_conv = len(self.ui_family(cwd)) - 1
+        elif order == 'say_switch':
+            if str(text).isdigit() and int(text) < len(family):
+                self.ui_conv = int(text)
+        elif order == 'say_drop':            # la × de una conversación: la de siempre y las que trabajan se quedan
+            i = int(text) if str(text).isdigit() else -1
+            if not 0 < i < len(family) or family[i].busy:
+                return 'esa conversación no se puede cerrar'
+            gone = family[i]
+            gone.close()
+            self.ui_forget(gone)
+            self.chat_extra[key].remove(gone)
+            self.ui_conv = max(0, min(self.ui_conv - (self.ui_conv >= i), len(family) - 2))
+        elif order == 'say_stop':
             c.interrupt()
         elif order == 'say_model' and text in dict(chat_mod.MODELS):
             c.set_model(text)
@@ -610,8 +652,16 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 settings.save(self.settings)
         elif order == 'say_plan':
             c.toggle_plan()
-        elif order == 'say' and not c.send(str(text)[:8000]):
-            return 'no se pudo mandar'
+        elif order == 'say_attach':         # un archivo soltado en el chat (ruta o `file://`)
+            return self.ui_tray.add_path(str(text))
+        elif order == 'say_paste':          # Ctrl+V: si el portapapeles trae imagen o archivos, se adjuntan
+            return self.ui_tray.add_clipboard()
+        elif order == 'say_unattach':
+            self.ui_tray.drop(int(text) if str(text).isdigit() else -1)
+        elif order == 'say':
+            body, images = self.ui_tray.take(str(text)[:8000])
+            if not c.send(body, images):
+                return 'no se pudo mandar'
         self.ensure_tick()
         return ''
 
@@ -643,17 +693,102 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                                      'secs': round(run.seconds(i) or 0)} for i, st in enumerate(run.w.steps)]}
         return out
 
+    def ui_family(self, cwd):
+        """Las conversaciones del agente de QML en el proyecto de `cwd`: la de siempre y las de «Otro chat»."""
+        key = self.chat_key(self.ui_agent, cwd)
+        return [x for x in (self.chats.get(key), *self.chat_extra.get(key, [])) if x is not None]
+
+    def ui_sprites_job(self):
+        """Pinta los monos de la v2 en PNG para QML (una vez por cada versión de `mascot.py`)."""
+        try:
+            self.ui_sprites = sprites.ensure()
+        except Exception as e:      # noqa: BLE001  (sin imágenes QML dibuja sin monos; no debe tumbar el daemon)
+            self.log(f'sprites: {e}')
+
+    def ui_agents(self, cwd):
+        """Los agentes de la familia para las tarjetas de QML: quién es, si trabaja ahora (en cualquier sesión) y cuántas
+        conversaciones tiene en esta carpeta."""
+        busy = {}
+        for s in self.model.sessions.values():
+            for m in s.team():
+                if m.busy and m.role not in busy:
+                    busy[m.role] = m.detail
+        out = []
+        for r in state.TEAM:
+            agent = '' if r == state.MAIN_ROLE else state.ROLE_AGENTS[r]
+            key = self.chat_key(agent, cwd) if cwd else None
+            convs = (1 if key in self.chats else 0) + len(self.chat_extra.get(key, [])) if key else 0
+            out.append({'agent': agent, 'name': state.ROLE_AGENTS[r], 'role': r, 'accent': mascot.accent(r),
+                        'current': agent == self.ui_agent, 'busy': r in busy, 'detail': busy.get(r, ''), 'convs': convs})
+        return out
+
+    def ui_forget(self, c):
+        """Una conversación del chat que se cierra para siempre («Nueva», la ×): su tarjeta de Sesiones se va con ella,
+        no se queda en reposo hasta las 6 horas."""
+        gone = self.model.sessions.pop(c.session, None) if c.session else None
+        if gone is not None:
+            gone.release()
+
+    def ui_cwd(self):
+        """La carpeta del chat de QML: la que se eligió con «#» mientras siga a la vista la misma sesión, o la de la
+        sesión a la vista."""
+        shown = self.tab_session()
+        cwd = getattr(shown, 'cwd', '') if shown else ''
+        path, was = self.ui_project
+        if path and was != cwd:
+            self.ui_project = path = ''
+        return path or cwd
+
+    def ui_suggest(self, c):
+        """La lista de la palabra que se escribe en QML: [{name, desc}] con su signo (como `suggestions` en GTK)."""
+        word = self.ui_word
+        if len(word) < 1 or word[0] not in '/@#':
+            return '', []
+        sigil, rest = word[0], word[1:].lower()
+        if sigil == '#':
+            if not self.projects:
+                self.projects = projects.listing()
+            found = []
+            for p in self.projects:
+                if rest in p.key.lower():
+                    mark = '◆' if p.here else '●' if p.open else '○'
+                    found.append(((not p.name.lower().startswith(rest), not p.open, -p.activity, p.key.lower()),
+                                  (p.key, f'{mark} {p.ws or projects.LOOSE} · {state.tilde(p.path)}')))
+            items = [it for _, it in sorted(found, key=lambda x: x[0])]
+        elif c is None:
+            items = []
+        elif sigil == '@':
+            items = c.mentions(rest)
+        else:
+            items = sorted(((n, d) for n, d in c.commands.items() if n.lower().startswith(rest)),
+                           key=lambda it: (len(it[0]), it[0]))
+        return sigil, [{'name': n, 'desc': d} for n, d in items[:12]]
+
+    def ui_current(self, cwd, create=False):
+        """La conversación a la vista en QML (None si no hay y no se pide crearla)."""
+        family = self.ui_family(cwd) if cwd else []
+        if not family:
+            return self.chat_for(self.ui_agent, cwd) if create and cwd else None
+        return family[max(0, min(self.ui_conv, len(family) - 1))]
+
     def ui_chat(self, cwd):
         """La conversación de la sesión a la vista, para QML: lo último que se dijo (recortado), si trabaja y lo
         que se elige en la línea de estado (agente, modelo, esfuerzo, plan), como en la del chat de GTK."""
         names = dict(chat_mod.MODELS)
-        agents = [{'agent': '' if r == state.MAIN_ROLE else state.ROLE_AGENTS[r], 'name': state.ROLE_AGENTS[r],
-                   'accent': mascot.accent(r), 'current': ('' if r == state.MAIN_ROLE else state.ROLE_AGENTS[r]) == self.ui_agent}
-                  for r in state.TEAM]
+        agents = self.ui_agents(cwd)
         out = {'agent': self.ui_agent, 'agents': agents, 'entries': []}
-        c = self.chats.get(self.chat_key(self.ui_agent, cwd)) if cwd else None
+        family = self.ui_family(cwd) if cwd else []
+        c = self.ui_current(cwd)
         role = state.AGENT_ROLES.get(self.ui_agent, state.MAIN_ROLE)
+        out['can_split'] = bool(cwd) and self.ui_agent not in chat_mod.SINGLE_AGENTS and len(family) < chat_mod.MAX_CHATS
+        out['conv'] = family.index(c) if c in family else 0
+        out['convs'] = [{'index': i, 'busy': x.busy, 'title': next((e.text.strip().splitlines()[0][:24] for e in x.entries
+                                                                     if e.kind == 'you' and e.text.strip()), 'nueva')}
+                        for i, x in enumerate(family)] if len(family) > 1 else []
         out['accent'] = mascot.accent(role)
+        out['sigil'], out['suggest'] = self.ui_suggest(c)
+        out['attach'] = self.ui_tray.summary()
+        out['project'] = state.tilde(cwd) if self.ui_project[0] else ''
         if c is None:
             return out
         picked = c.model or next((a for a in names if a in c.model_id), '')
@@ -691,9 +826,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
     def poll_panels(self):
         """Cada segundo, con alguien escuchando en `elyares-ui.sock`: los datos de los paneles para QML."""
         if self.ui.clients:
-            shown = self.tab_session()
-            cwd = getattr(shown, 'cwd', '') if shown else ''
-            fresh = {**self.panels.collect(cwd, self.ui_want), **self.ui_projects(), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows()}
+            cwd = self.ui_cwd()
+            fresh = {**self.panels.collect(cwd, self.ui_want), **self.ui_projects(), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows(), 'sprites': self.ui_sprites}
             place = self.ui_place()
             if fresh != self.ui_panels or place != self.ui_last_place:     # sin cambios no se publica: cada mensaje hace que QML recalcule todo
                 self.ui_panels, self.ui_last_place = fresh, place
@@ -909,9 +1043,14 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             if req:
                 req.reply({'sessions': self.tmux_sessions(fresh=True) or []})
         elif order in ('allow', 'deny'):
-            why = self.answer(order == 'allow', (msg or {}).get('peer'))
+            why = self.answer(order == 'allow', (msg or {}).get('peer'), sid=str((msg or {}).get('sid') or ''))
             if req:
                 req.reply({'ok': not why, 'why': why})
+        elif order == 'act':            # un botón de la ficha de una alerta, desde la tarjeta abierta de QML
+            key = (msg or {}).get('key')
+            self.act(self.model.sessions.get(str((msg or {}).get('sid') or '')), key if key == 'dismiss' else int(key or 0), ui=True)
+            if req:
+                req.reply({'ok': True})
         elif order == 'toggle':
             if (msg or {}).get('source') in sources.PREFIXES:
                 self.toggle_source(msg['source'])
@@ -949,7 +1088,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             why = self.ui_flow_order(order, (msg or {}).get('name', ''), (msg or {}).get('peer'))
             if req:
                 req.reply({'ok': not why, 'why': why})
-        elif order in ('say', 'say_stop', 'say_agent', 'say_model', 'say_effort', 'say_plan'):   # 'chat' ya abre el panel de GTK
+        elif order in ('say', 'say_stop', 'say_agent', 'say_model', 'say_effort', 'say_plan', 'say_new', 'say_split', 'say_switch', 'say_drop', 'say_word', 'say_project', 'say_attach', 'say_paste', 'say_unattach'):   # 'chat' ya abre el panel de GTK
             why = self.ui_chat_order(order, (msg or {}).get('text', ''), (msg or {}).get('peer'))
             if req:
                 req.reply({'ok': not why, 'why': why})
@@ -1015,7 +1154,11 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.off = False
             if order == 'tab':
                 step = (msg or {}).get('step')
-                self.step_tab(step if step in (-1, 1) else 1)       # -1: la anterior (la rueda hacia arriba)
+                if isinstance(step, str) and step in self.model.sessions:   # clic en una fila: esa sesión, no la siguiente
+                    self.tab = step
+                    self.refresh()
+                else:
+                    self.step_tab(step if step in (-1, 1) else 1)       # -1: la anterior (la rueda hacia arriba)
             else:
                 self.next_focus()
             self.expand(KEY_OPEN_SECS)
@@ -1090,7 +1233,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             return False
         return pid == str(os.getpid())
 
-    def answer(self, allow, peer=None, now=None):
+    def answer(self, allow, peer=None, now=None, sid=''):
         """Contesta con el teclado el permiso que está a la vista. Devuelve por
         qué no lo hizo, o '' si lo contestó.
 
@@ -1102,6 +1245,13 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         """
         if allow and (not peer or 'claude' in peer):
             return 'permitir no se puede pedir desde una sesión de Claude'
+        if sid:                     # el botón de la tarjeta abierta en la pestaña Sesiones de QML: un clic a propósito
+            s = self.model.sessions.get(sid)
+            if s is None or s.state != 'permission' or s.ask is None:
+                return 'esa sesión ya no pide permiso'
+            self.model.decide(s, allow)
+            self.refresh()
+            return ''
         s = self.asking()
         if self.off or s is None:
             return 'no hay ningún permiso a la vista'
@@ -3595,8 +3745,17 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.refresh()
         threading.Thread(target=actions.jump, args=(s,), daemon=True).start()
 
-    def act(self, s, key):
-        """Un botón de la ficha de una alerta: Descartar, o uno de los suyos."""
+    def ui_open_chat(self, which):
+        """«Ver respuesta» desde QML: el chat de QML pasa a la conversación de esa sesión (su agente y su carpeta)."""
+        c = next((c for c in self.all_chats() if c.session and c.session == which), None)
+        if c is None:
+            return
+        shown = self.tab_session()
+        self.ui_agent, self.ui_conv, self.ui_word = c.agent, 0, ''
+        self.ui_project = (c.cwd, getattr(shown, 'cwd', '') if shown else '')
+
+    def act(self, s, key, ui=False):
+        """Un botón de la ficha de una alerta: Descartar, o uno de los suyos. `ui`: lo pidió el frontend de QML."""
         if s is None or not s.card:
             return
         if key == 'dismiss':
@@ -3607,7 +3766,10 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 self.collapse()
                 threading.Thread(target=actions.jump, args=(s,), daemon=True).start()
             elif action.get('chat'):
-                self.chat_show(action['chat'])
+                if ui:
+                    self.ui_open_chat(action['chat'])
+                else:
+                    self.chat_show(action['chat'])
             elif action.get('workflows'):
                 self.open_workflows('run')
             else:
