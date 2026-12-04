@@ -39,10 +39,11 @@ def view(v):
     }
 
 
-def build(v, rev, now, dnd=False, pinned=False):
-    """El estado completo: `rev` sube con cada cambio, para que quien lee sepa si se perdió alguno."""
+def build(v, rev, now, dnd=False, pinned=False, tab=''):
+    """El estado completo: `rev` sube con cada cambio, para que quien lee sepa si se perdió alguno.
+    `tab` es la sesión que el usuario eligió ver (con la rueda o el teclado), que puede no ser la más urgente."""
     shown = ([v.session] if v.session else []) + list(v.others)
     return {
-        'v': VERSION, 'rev': rev, 'dnd': bool(dnd), 'pinned': bool(pinned),
+        'v': VERSION, 'rev': rev, 'dnd': bool(dnd), 'pinned': bool(pinned), 'tab': tab,
         'view': view(v), 'sessions': [session(s, now) for s in shown],
     }

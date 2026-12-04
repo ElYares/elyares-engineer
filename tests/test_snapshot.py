@@ -52,6 +52,10 @@ class Instantanea(unittest.TestCase):
         self.assertTrue(snap['sessions'][0]['asking'])
         self.assertEqual(snap['sessions'][0]['ask_tool'], 'Bash')
 
+    def test_trae_la_sesion_que_el_usuario_eligio_ver(self):
+        self.assertEqual(self.build(tab='b')['tab'], 'b')
+        self.assertEqual(self.build()['tab'], '')
+
     def test_trae_no_molestar_y_fijada(self):
         snap = self.build(dnd=True, pinned=True)
         self.assertTrue(snap['dnd'] and snap['pinned'])
