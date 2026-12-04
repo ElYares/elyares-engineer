@@ -91,6 +91,7 @@ from gi.repository import Gtk4LayerShell as LayerShell
 from . import chat, fonts, mascot, paint, pomodoro, projects, settings, state, store, themes
 
 CHAT_W, CHAT_H = 600, 620     # el panel: ancho de la isla con vista previa, y alto
+UI_EVERY = 0.25               # entre un estado y otro hacia QML mientras Claude escribe (4 por segundo)
 STREAM_EVERY = 0.066          # entre una vista rehecha y la siguiente mientras Claude escribe (~15 por segundo)
 CHAT_PAD = 16                 # margen por dentro
 CHAT_HEAD = 50                # la cabecera: mascota, título y cómo va
@@ -729,6 +730,26 @@ class ChatView:
     # ── lo que llega de Claude ──────────────────────────────────────────────
 
     _stream_at = 0.0
+    _ui_at, _ui_pending = 0.0, False
+
+    def ui_kick(self):
+        """Un evento del chat: a QML le llega ya, no en el siguiente sondeo (1 s). Como mucho 4 por segundo; lo que
+        cae dentro de ese margen se manda al acabar el margen."""
+        ui = getattr(self, 'ui', None)
+        if ui is None or not ui.clients:
+            return
+        wait = self._ui_at + UI_EVERY - time.monotonic()
+        if wait <= 0:
+            self._ui_at = time.monotonic()
+            self.poll_panels()
+        elif not self._ui_pending:
+            self._ui_pending = True
+            GLib.timeout_add(int(wait * 1000) + 1, self._ui_later)
+
+    def _ui_later(self):
+        self._ui_pending, self._ui_at = False, time.monotonic()
+        self.poll_panels()
+        return GLib.SOURCE_REMOVE
 
     def on_chat(self, event, c=None):
         c = c or self.chat
@@ -737,6 +758,7 @@ class ChatView:
         asked, cut = c.asking, c.cut
         if not c.feed(event):
             return GLib.SOURCE_REMOVE
+        self.ui_kick()
         if c.session:
             self.chat_sessions.add(c.session)
             if self.chat_watch:
