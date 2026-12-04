@@ -530,12 +530,13 @@ class ContainersPanel(Gtk.Box):
         if self.data is not None:
             self.set_data(self.data, self.handlers)
 
-    def _kept(self, box):
-        """¿Entra este contenedor con el chip y la búsqueda puestos?"""
+    def _kept(self, box, project=''):
+        """¿Entra este contenedor con el chip y la búsqueda puestos? La búsqueda mira su nombre, servicio,
+        imagen y el nombre de su proyecto."""
         if self.mode != 'all' and kind(box) != self.mode:
             return False
-        text = f'{box["name"]} {box["service"]} {box.get("image", "")}'.lower()
-        return self.query in text
+        text = ' '.join(str(part or '') for part in (box['name'], box.get('service'), box.get('image'), project))
+        return self.query in text.lower()
 
     def _column_head(self):
         head = Gtk.Box(spacing=SPACE[1])
@@ -567,7 +568,7 @@ class ContainersPanel(Gtk.Box):
             return
         self._summary(data['totals'])
         filtering = self.mode != 'all' or bool(self.query)
-        projects = [dict(p, containers=[c for c in p['containers'] if self._kept(c)]) for p in data['projects']]
+        projects = [dict(p, containers=[c for c in p['containers'] if self._kept(c, p['name'])]) for p in data['projects']]
         projects = [p for p in projects if p['containers'] or not filtering]
         self._counts(data['projects'])
         sig = repr([sorted((k, j['done']) for k, j in self.jobs.items()), sorted(self.collapsed),

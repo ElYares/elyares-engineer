@@ -113,6 +113,23 @@ class SoloLectura(unittest.TestCase):
             with self.subTest(command):
                 self.assertIsNotNone(guard.check(command))
 
+    def test_la_base_de_claves_no_se_toca_ni_para_leer(self):
+        for command in ('cat ~/.local/share/pw/vault.kdbx', 'keepassxc-cli show x.kdbx Web/Gmail',
+                        'echo $(strings a.kdbx)', 'ls ~/.local/share/pw', 'op read op://v/i/password'):
+            with self.subTest(command):
+                self.assertIn('claves', guard.check(command))
+
+    def test_leer_con_read_solo_frena_la_base_de_claves(self):
+        import io
+        def run(mode, payload):
+            err = io.StringIO()
+            code = guard.main([mode], io.StringIO(__import__('json').dumps(payload)), io.StringIO(), err)
+            return code
+        for mode in ('solo-lectura', 'entrega', 'pruebas'):
+            self.assertEqual(run(mode, {'tool_name': 'Read', 'tool_input': {'file_path': '/h/.local/share/pw/vault.kdbx'}}), 2)
+            self.assertEqual(run(mode, {'tool_name': 'Read', 'tool_input': {'file_path': '/proj/src/a.py'}}), 0)
+            self.assertEqual(run(mode, {'tool_name': 'Grep', 'tool_input': {'pattern': 'x', 'path': '/h/a.kdbx'}}), 2)
+
     def test_unas_comillas_sin_cerrar_se_revisan_a_lo_bruto(self):
         self.assertIsNotNone(guard.check("echo 'abierta && rm -rf x"))
         self.assertIsNotNone(guard.check('echo "abierta > salida.txt'))
@@ -183,6 +200,50 @@ class Hook(unittest.TestCase):
             code, said = run('solo-docs', {'tool_input': {'file_path': path}})
             self.assertEqual(code, 2)
             self.assertIn(os.path.basename(path), said)
+
+
+class Pruebas(unittest.TestCase):
+    PASA = ['npx playwright test', 'npx playwright test tests/login.spec.ts --headed',
+            'npx playwright show-report', 'npx playwright merge-reports --reporter html ./all',
+            'playwright-cli open http://localhost:3000 --headed', 'playwright-cli snapshot',
+            'playwright-cli click e12', 'git status', 'ls tests', 'npx playwright test -g install']
+    SE_FRENA = ['npx playwright install', 'npx playwright@latest install chromium',
+                'npx playwright install-deps', 'playwright-cli install --skills',
+                'playwright-cli run-code "document.cookie"', 'npx playwright init-agents --loop=claude',
+                'npx playwright mcp', 'npx -y cowsay hola', 'npm i -D @playwright/test',
+                'git commit -m x', 'git push', 'rm tests/a.spec.ts']
+
+    def command(self, command):
+        return run('pruebas', {'tool_input': {'command': command}})[0]
+
+    def write(self, path):
+        return run('pruebas', {'tool_input': {'file_path': path}})
+
+    def test_corre_playwright_y_lee(self):
+        for command in self.PASA:
+            with self.subTest(command):
+                self.assertEqual(self.command(command), 0)
+
+    def test_no_instala_ni_ejecuta_codigo_suelto(self):
+        for command in self.SE_FRENA:
+            with self.subTest(command):
+                self.assertEqual(self.command(command), 2)
+
+    def test_solo_escribe_pruebas(self):
+        for path in ('/app/tests/login.spec.ts', '/app/specs/login.md', '/app/e2e/a.spec.ts',
+                     '/app/src/login.test.ts', '/tmp/informe.md'):
+            with self.subTest(path):
+                self.assertEqual(self.write(path), (0, ''))
+        for path in ('/app/src/login.ts', '/app/package.json', '/app/tests/../src/a.ts'):
+            with self.subTest(path):
+                self.assertEqual(self.write(path)[0], 2)
+
+    def test_pregunta_antes_de_tocar_la_configuracion_de_playwright(self):
+        for path in ('/app/playwright.config.ts', '/app/playwright.ci.config.js'):
+            with self.subTest(path):
+                code, said = self.write(path)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(said)['hookSpecificOutput']['permissionDecision'], 'ask')
 
 
 class Configuracion(unittest.TestCase):

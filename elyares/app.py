@@ -83,8 +83,8 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
-from . import (actions, chatview, coffe, commands, devherd, fonts, github, hypr, ipc, mascot, paint,  # noqa: E402
-               preview, projectview, remote, settings, sources, state, store, terminal, testrun, theme, themes, windowframe, windowview,
+from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
+               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, sound, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
 from .state import MAIN_ROLE, Member, Model, elapsed  # noqa: E402
 
@@ -193,7 +193,7 @@ TEXT_INSET = 12 + PET + 10 + 18   # lo que le quitan al texto la mascota y los m
 ISLAND_BG = (5 / 255, 6 / 255, 8 / 255, .97)
 GLASS_ALPHA, GLASS_EDGE = .5, .16    # modo vidrio: fondo translúcido y filo claro
 WIN_GLASS_ALPHA = .5                 # la ventana de la app, en vidrio (igual que la isla suelta)
-TIP_GLASS_ALPHA = .7                 # la burbuja, en vidrio: más opaca que la isla, que se lee más rato
+TIP_EXTRA = .2                       # la burbuja, en vidrio: más opaca que la isla (se lee más rato), tope .97
 TITLE_COLOR = (.95, .96, 1, 1)
 MUTED_NORMAL = (.44, .49, .63, 1)
 MUTED_TIRED = (.78, .82, .92, 1)         # vista cansada: el gris apagado, mucho más claro
@@ -222,9 +222,18 @@ CONTEXT_SHOW = 1     # % de contexto desde el que se muestra junto a la sesión:
 BUTTON_H, BUTTON_W, BUTTON_GAP = 26, 84, 8
 ALLOW_BG, ALLOW_FG = (.95, .96, 1), (5 / 255, 6 / 255, 8 / 255)
 DENY_BG, DENY_FG = (1, 1, 1), (.95, .96, 1)
-SPRING_K, SPRING_C = 220.0, 22.0   # rigidez y amortiguación: rebota un poquito
+SPRING_K, SPRING_C = 220.0, 22.0   # rigidez y amortiguación: rebota un poquito (al abrir)
+CLOSE_K, CLOSE_C = 420.0, 41.0     # al cerrar: amortiguación crítica (2·√K), sin rebote y más corto
+STAGGER_S, ENTER_S = 0.09, 0.26    # las tarjetas del tablero entran una tras otra: retraso entre ellas y lo que dura cada una (s)
+SWIPE_PX = 28                      # lo que hay que deslizar, casi en vertical, para abrir o cerrar la isla
+WHEEL_GAP = 0.25                   # s entre un cambio de sesión con la rueda y el siguiente
+FADE_S = 0.30                      # el fundido al cambiar de vista (s)
+FLASH_S = 2.2                      # el destello verde al terminar un turno (s)
+SHAKE_S, SHAKE_PX = 0.6, 4.0       # la sacudida de un permiso nuevo: duración (s) y amplitud (px)
+HOVER_IN, HOVER_OUT = 0.12, 0.40   # s: el ratón debe quedarse para abrir, y salir un rato para cerrar
 LOOK_EVERY = 1 / 15                # frecuencia con la que se pregunta el cursor
 REDUCED_FPS = 2                    # con «Movimiento reducido»: lo justo para que lo nuevo se vea
+QUIET_EVERY = 6                    # en reposo total, un cuadro de cada 6 del paso lento (12 → 2 fps)
 IDLE_FPS = 12                      # asomada y quieta: ~3% de CPU en vez de ~8% a 30
 KEY_OPEN_SECS = 6                  # abierta con el teclado: se cierra sola
 ASK_GUARD_SECS = .6                # un permiso recién salido no se contesta con el teclado
@@ -259,7 +268,15 @@ def rgb(color):
     return mascot.rgba(color)[:3]
 
 
-class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowView, windowview.WindowView):
+class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitflowview.GitFlowView, themeview.ThemesView, spotifyview.SpotifyView, serversview.ServersView, vaultview.VaultView, usageview.UsageView, pomodoroview.PomodoroView, pomoisland.PomoIslandView, moreview.MoreView, prefsview.PrefsView, workflowview.WorkflowView, windowview.WindowView):
+    _wheel_at = -9.0
+    swipe_shut = False                     # cerrada deslizando hacia arriba: el ratón encima no la reabre
+    ctx_line = 0.0                         # el % de contexto que va dibujando la raya de la isla compacta
+    _fade_mode, fade_since = '', -9.0       # para el fundido entre vistas
+    _edge_state, edge_since = '', -9.0     # para el color del filo (ámbar al esperar, destello al terminar)
+    _ask_prev, ask_since = False, -9.0   # para la sacudida de un permiso nuevo
+    _pills_need = (None, 0)             # (con qué letra se midió, ancho): lo que pide el pie de pastillas
+
     def __init__(self, app):
         self.gtk_app = app              # la ventana de los flujos se crea con ella, la primera vez que se abre
         self.model = Model()
@@ -322,6 +339,7 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.chat_restore(store.load_chats())
         self.workflows_init()
         self.window_init()
+        self.pomoisland_init()
         self.island_w, self.island_h = WIN_W, WIN_H     # lo que mide la capa, para devolvérselo al cerrar la ventana
         self.reloading = False          # se pidió volver a arrancar: en cuanto no haya turnos en curso
         self.tip = None                 # (fuente, centro, opacidad) de la pastilla bajo el cursor
@@ -373,8 +391,8 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         da.set_content_height(WIN_H)
         da.set_draw_func(self.draw)
         motion = Gtk.EventControllerMotion()
-        motion.connect('enter', lambda *_: self.set_hover(True))
-        motion.connect('leave', lambda *_: self.set_hover(False))
+        motion.connect('enter', lambda *_: self.hover_later(True))
+        motion.connect('leave', lambda *_: self.hover_later(False))
         motion.connect('motion', self.on_motion)
         da.add_controller(motion)
         click = Gtk.GestureClick()
@@ -399,6 +417,9 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.overlay = overlay
         self.da = da
         self.chat_widgets(overlay)
+        self.boxes_widgets(overlay)
+        self.vault_widgets(overlay)
+        self.pomodoro_widgets()
 
         css = Gtk.CssProvider()
         css.load_from_string('window, window.background { background: transparent; }')
@@ -426,6 +447,7 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         GLib.timeout_add_seconds(3, self.poll_dnd)
         GLib.timeout_add_seconds(terminal.SAVE_EVERY, self.on_terminal_save)
         # "Terminó" y "esperando" caducan solos aunque no lleguen más eventos.
+        GLib.timeout_add_seconds(usage.SAMPLE_EVERY, usage.sample_in_background)
         GLib.timeout_add_seconds(1, self.on_second)
         if self.model.sessions:
             # Sesiones del daemon anterior: algún pane pudo cerrarse entre tanto.
@@ -509,8 +531,12 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
     def on_second(self):
         self.seconds += 1
         self.chat_tick(time.monotonic())
+        self.boxes_tick(time.monotonic())
+        self.vault_tick(time.monotonic())
+        self.gf_tick(time.monotonic())
         self.projects_tick(self.seconds)
         self.workflows_tick()
+        self.pomoisland_tick()
         if self.seconds % REAP_SECS == 0:
             # Las sesiones sin pane (las de segundo plano) no tienen otra
             # forma de irse si se cierran sin avisar. Las de un chat se quedan:
@@ -533,11 +559,18 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.pager.check(self.model.sessions, time.monotonic(), self.dnd)
         return GLib.SOURCE_CONTINUE
 
+    def chime(self, pet):
+        """El sonido de un permiso nuevo o de un turno que termina: solo si lo pediste en Ajustes
+        y no con No molestar."""
+        if pet in sound.SOUNDS and self.settings.get('sounds') and not self.dnd:
+            sound.play(pet)
+
     def refresh(self):
         v = self.model.view(pin=self.pin)
         if self.dnd and v.mode != 'hidden' and v.pet != 'permission':
             v.mode, v.pet = 'peek', 'sleep'
         if v.pet != self.pet_state:
+            self.chime(v.pet)
             self.pet_state, self.pet_since = v.pet, time.monotonic()
         if v.title:
             self.title, self.detail = v.title, v.detail
@@ -590,6 +623,7 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         MUTED_COLOR = MUTED_TIRED if fonts.tired else MUTED_NORMAL
         SEP_COLOR = '#%02x%02x%02x' % tuple(round(c * 255) for c in MUTED_NORMAL[:3])
         paint.ISLAND = look['island']
+        fonts.light = themes.is_light()          # antes del CSS de la ventana: el vidrio de un tema claro va casi opaco
         fonts.TIRED_MUTED, fonts.TIRED_INK = look['tired'], look['ink']
         windowframe.use_theme()
         palette = themes.palette()
@@ -770,12 +804,38 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             self.settings['glass'] = not self.settings['glass']
             settings.save(self.settings)
             self.ensure_tick()
+        elif order == 'glass_fx':
+            self.settings['glass_fx'] = not self.settings['glass_fx']
+            settings.save(self.settings)
+            self.ensure_tick()
         elif order == 'reload':
             answer = self.reload()
             if req:
                 req.reply(answer)
         elif order == 'projects':
             self.toggle_projects()
+        elif order == 'prefs':
+            self.toggle_prefs()
+        elif order == 'more':
+            self.toggle_more()
+        elif order == 'containers':
+            self.toggle_boxes()
+        elif order == 'themes':
+            self.toggle_themes()
+        elif order == 'gitflow':
+            self.toggle_gitflow()
+        elif order == 'spotify':
+            self.toggle_spotify()
+        elif order == 'servers':
+            self.toggle_servers()
+        elif order == 'vault':
+            self.toggle_vault()
+        elif order == 'usage':
+            self.toggle_usage()
+        elif order == 'pomodoro':
+            self.toggle_pomodoro()
+        elif order == 'pomoisland':
+            self.toggle_pomoisland()
         elif order == 'workflows':
             self.toggle_workflows()
         elif order == 'move':
@@ -1024,11 +1084,29 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
 
     def next_tab(self):
         """Pasa a la pestaña que sigue, y de la última a la primera."""
+        self.step_tab(1)
+
+    def step_tab(self, delta):
+        """Pasa `delta` pestañas (1 la que sigue, -1 la anterior), dando la vuelta."""
         tabs = [s.sid for s in self.tabs()]
         if tabs:
             here = self.tab_session().sid
-            self.tab, self.focus = tabs[(tabs.index(here) + 1) % len(tabs)], None
+            self.tab, self.focus = tabs[(tabs.index(here) + delta) % len(tabs)], None
             self.tab_manual = True
+
+    def wheel_tab(self, dy):
+        """La rueda sobre el tablero cambia de sesión: hacia abajo la que sigue, hacia arriba la
+        anterior. Un cambio cada WHEEL_GAP s: una rueda o un trackpad rápidos no saltan varias.
+        Devuelve si se hizo caso al gesto."""
+        if self.target() != 'board' or len(self.tabs()) < 2 or not dy:
+            return False
+        now = time.monotonic()
+        if now - self._wheel_at >= WHEEL_GAP:
+            self._wheel_at = now
+            self.step_tab(1 if dy > 0 else -1)
+            self.refresh()
+            self.ensure_tick()
+        return True
 
     def next_focus(self):
         """Abre el desglose del primero que tenga pasos, luego el del que
@@ -1177,6 +1255,26 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             return 'chat'
         if self.projects_open:
             return 'projects'
+        if self.more_open and not self.windowed:
+            return 'more'
+        if self.vl_open and not self.windowed:
+            return 'vault'
+        if self.sv_open and not self.windowed:
+            return 'servers'
+        if self.us_open and not self.windowed:
+            return 'usage'
+        if self.pm_open and not self.windowed:
+            return 'pomodoro'
+        if self.sp_open and not self.windowed:
+            return 'spotify'
+        if self.gf_open and not self.windowed:
+            return 'gitflow'
+        if self.themes_open and not self.windowed:
+            return 'themes'
+        if self.boxes_open and not self.windowed:
+            return 'boxes'
+        if self.prefs_open and not self.windowed:
+            return 'prefs'
         mode = self.view.mode
         if self.expanded or self.windowed:
             # Abierta a mano: el tablero. Sin ninguna sesión se abre igual, con
@@ -1266,7 +1364,28 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         by_hand = self.expanded or self.hover
         return PILLS_H if by_hand and mode in ('open', 'list', 'board') else 0
 
+    def pills_need(self):
+        """El ancho que piden juntas las pastillas del pie (fuentes y atajos, con los márgenes de
+        la isla) con la letra de ahora: la monoespaciada del estilo técnico las ensancha."""
+        key = (PILL_PAD, PILL_GAP, fonts.tired, self.settings.get('font'), self.settings.get('tech_style'))
+        if self._pills_need[0] != key:
+            cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1))
+            width = lambda text: self._layout(cr, text, FONT_PILL).get_pixel_size()[0]
+            sources_w = sum(width(label) + PILL_PAD + PILL_GAP for _, label in sources.SOURCES)
+            # «?», Chat y Más: el relleno de cada una es el de draw_pills.
+            tools_w = sum(width(text) + pad + PILL_GAP for text, pad in (('?', 16), ('Chat', 20), ('Más', 16), (spotifyview.SPOTIFY_LABEL, 16)))
+            self._pills_need = (key, int(sources_w + tools_w + 36))
+        return self._pills_need[1]
+
     def goal(self):
+        """Tamaño al que va la isla: el de `base_goal`, y nunca más angosta de lo que piden las
+        pastillas del pie (si no, se empalman)."""
+        w, h = self.base_goal()
+        if self.pills_h(self.target()):
+            w = max(w, self.pills_need())
+        return w, h
+
+    def base_goal(self):
         """Tamaño al que va la isla: el del modo, más el detalle entero, las
         filas y las fuentes."""
         if self.windowed and self.wf_open:
@@ -1278,6 +1397,26 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             return chatview.CHAT_W, chatview.CHAT_H
         if mode == 'projects':
             return self.projects_goal()
+        if mode == 'more':
+            return self.more_goal()
+        if mode == 'boxes':
+            return self.boxes_goal()
+        if mode == 'themes':
+            return self.themes_goal()
+        if mode == 'gitflow':
+            return self.gitflow_goal()
+        if mode == 'spotify':
+            return self.spotify_goal()
+        if mode == 'servers':
+            return self.servers_goal()
+        if mode == 'vault':
+            return self.vault_goal()
+        if mode == 'usage':
+            return self.usage_goal()
+        if mode == 'pomodoro':
+            return self.pomodoro_goal()
+        if mode == 'prefs':
+            return self.prefs_goal()
         prev = self.preview_h(mode)
         card = self.card_h(mode)
         more = self.extra(mode) + prev + card + self.pills_h(mode)
@@ -1303,8 +1442,28 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             w = PREVIEW_W
         return w, h + more
 
+    def hover_later(self, value):
+        """Pausa del ratón: abre tras HOVER_IN encima y cierra tras HOVER_OUT fuera.
+        Rozarla de paso no la abre; salir un instante no la cierra."""
+        if getattr(self, 'hover_id', 0):
+            GLib.source_remove(self.hover_id)
+            self.hover_id = 0
+        if value and self.swipe_shut:
+            return                      # la cerraste deslizando: no se reabre hasta que el ratón salga
+        if not value:
+            self.swipe_shut = False
+        if value == self.hover or self.windowed:
+            self.set_hover(value)
+            return
+        def fire():
+            self.hover_id = 0
+            self.set_hover(value)
+            return False
+        self.hover_id = GLib.timeout_add(int((HOVER_IN if value else HOVER_OUT) * 1000), fire)
+
     def set_hover(self, value):
         self.hover = value
+        self.kb_sync()
         if not value:
             self.pointer = None
             if not self.windowed:
@@ -1431,12 +1590,14 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.drag_start = hypr.cursor_pos()
         self.drag_from = (self.offset(), self.top())
         self.drag_last = (0.0, 0.0)
+        self.swipe = not self.drag_wait and not self.dragging     # botón izquierdo sin Alt: ¿será un deslizar?
         if self.dragging:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        elif not self.drag_wait:
-            gesture.set_state(Gtk.EventSequenceState.DENIED)
 
     def on_drag_update(self, gesture, dx, dy):
+        if getattr(self, 'swipe', False):
+            self.on_swipe(gesture, dx, dy)
+            return
         if not getattr(self, 'dragging', False):
             # El del medio espera a moverse: sin moverse es un clic (fijar la isla).
             if not getattr(self, 'drag_wait', False) or math.hypot(dx, dy) < DRAG_SLOP:
@@ -1462,6 +1623,29 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.settings['position_y'] = self.top()      # dentro de la pantalla: sin esto crecería sin límite
         self.place()
         self.ensure_tick()
+
+    def on_swipe(self, gesture, dx, dy):
+        """Deslizar con el botón izquierdo: hacia abajo abre la isla, hacia arriba la cierra (fijada no
+        se cierra). Solo cuenta si es casi vertical y pasa SWIPE_PX; un clic o un movimiento de lado
+        sigue siendo lo de siempre (se suelta el gesto y el clic hace lo suyo)."""
+        if abs(dy) < SWIPE_PX:
+            if abs(dx) >= SWIPE_PX:
+                self.swipe = False
+                gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        self.swipe = False
+        if abs(dy) < 2 * abs(dx):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # ya no es un clic
+        if dy > 0:
+            self.expand()               # queda abierta aunque el ratón salga
+        else:
+            self.collapse()
+            if not self.settings['pinned']:
+                self.hover, self.swipe_shut = False, True    # cerrada aunque el ratón siga encima, hasta que salga y vuelva
+                self.kb_sync()
+                self.ensure_tick()
 
     def on_drag_end(self, _gesture, _dx, _dy):
         if getattr(self, 'dragging', False):
@@ -1536,9 +1720,11 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         tw, th = self.goal()
         if self.windowed:
             self.w, self.h, self.vw, self.vh = tw, th, 0.0, 0.0     # sin rebote: la ventana no es una isla que se asoma
+        closing = tw <= self.w and th <= self.h and (tw < self.w - 0.5 or th < self.h - 0.5)
+        k, c = (CLOSE_K, CLOSE_C) if closing else (SPRING_K, SPRING_C)
         for pos, vel, goal in (('w', 'vw', tw), ('h', 'vh', th)):
             x, v = getattr(self, pos), getattr(self, vel)
-            v += (SPRING_K * (goal - x) - SPRING_C * v) * dt
+            v += (k * (goal - x) - c * v) * dt
             setattr(self, vel, v)
             setattr(self, pos, x + v * dt)
         settled = (abs(tw - self.w) < 0.5 and abs(th - self.h) < 0.5
@@ -1555,10 +1741,11 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             # La burbuja de una pastilla pide sitio debajo: solo mientras se ve.
             self.window_fit(self.h, TIP_ROOM if self.tip else 0)
         self.flows_follow()             # la isla de los flujos va pegada a ésta
+        self.pomoisland_follow()        # y la del pomodoro, del otro lado
 
         widget.queue_draw()
         # Una burbuja a medio irse sigue pidiendo cuadros hasta que termina.
-        if settled and not self.hover and not self.override and not self.tip_pop:
+        if settled and not self.fading() and not self.shaking() and not self.flashing() and not self.hover and not self.override and not self.tip_pop and not self.boxes_busy() and not self.gitflow_busy() and not self.spotify_busy() and not self.usage_busy() and not self.pomodoro_busy():
             # Quieta: escondida no dibuja nada y asomada basta con IDLE_FPS. El
             # reloj de GTK despierta al proceso 60 veces por segundo aunque no
             # haya nada que redibujar.
@@ -1578,10 +1765,25 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             self.blink_until = 0 if self.motion_reduced() else now + 0.13
             self.next_blink = now + 2 + random.random() * 3.5
         self.update_look(now)
-        self.da.queue_draw()
+        if self.slow_due(now):
+            self.da.queue_draw()
         if self.windowed and self.window_panels_stale():
             self.window_fit(self.h, 0)      # algo cambió la vista sin despertar el tick
         return GLib.SOURCE_CONTINUE
+
+    _slow_n, _slow_look = 0, (0.0, 0.0)
+
+    def slow_due(self, now):
+        """¿Hay algo que redibujar en este paso lento? Quieta y en reposo (sin parpadeo, sin que
+        la mirada se mueva, sin permiso), solo un cuadro de cada QUIET_EVERY: lo demás repintaría
+        lo mismo. Con algo en movimiento, todos."""
+        self._slow_n += 1
+        look = (self.look[0], self.look[1])
+        moved = abs(look[0] - self._slow_look[0]) + abs(look[1] - self._slow_look[1]) > .004
+        self._slow_look = look
+        quiet = (self.pet_state == 'idle' and not self.override and not self.view.ask
+                 and not moved and now > self.blink_until + .2 and not self.tip and not self.tip_pop)
+        return not quiet or self._slow_n % QUIET_EVERY == 0
 
     cursor_seen = None
     cursor_thread = None
@@ -1644,7 +1846,31 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             room = self.da.get_height()
             return 0, width, max(h, room) if isinstance(room, (int, float)) else h
         w = clamp(self.w, 0, width)
-        return (width - w) / 2, w, h
+        return (width - w) / 2 + self.shake_dx(), w, h
+
+    def shake_dx(self):
+        """Al llegar un permiso la isla se sacude de lado a lado y se aquieta en SHAKE_S."""
+        now = time.monotonic()
+        ask = bool(self.view.ask)
+        if ask and not self._ask_prev:
+            self.ask_since = now
+        self._ask_prev = ask
+        age = now - self.ask_since
+        if not ask or age >= SHAKE_S or self.motion_reduced():
+            return 0.0
+        return SHAKE_PX * (1 - age / SHAKE_S) * math.sin(age * 42)
+
+    def flashing(self):
+        state = self.view.key[1] if len(self.view.key) > 1 else ''
+        return state == 'done' and time.monotonic() - self.edge_since < FLASH_S and not self.motion_reduced()
+
+    def shaking(self):
+        return bool(self.view.ask) and time.monotonic() - self.ask_since < SHAKE_S and not self.motion_reduced()
+
+    def glass_pct(self):
+        """La opacidad del vidrio de la isla, en %: el ajuste, o la de siempre si no es un número."""
+        value = self.settings.get('glass_alpha')
+        return int(max(50, min(100, value))) if isinstance(value, (int, float)) else int(GLASS_ALPHA * 100)
 
     def island_fill(self, cr, x0, w, h):
         """El cuerpo de una isla: colgada del borde de arriba, con las esquinas
@@ -1662,10 +1888,56 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         cr.arc(x0 + r, h - r, r, math.pi / 2, math.pi)
         cr.close_path()
         glass = self.settings['glass']
-        cr.set_source_rgba(*ISLAND_BG[:3], fonts.glass(WIN_GLASS_ALPHA if self.windowed else GLASS_ALPHA) if glass else ISLAND_BG[3])
+        cr.set_source_rgba(*ISLAND_BG[:3], fonts.glass(WIN_GLASS_ALPHA if self.windowed else self.glass_pct() / 100) if glass else ISLAND_BG[3])
         cr.fill_preserve()
-        # Una ventana no lleva el filo claro: ya tiene su borde de Hyprland.
-        return cr.copy_path() if glass and not self.windowed else None
+        # Una ventana no lleva el filo claro: ya tiene su borde de Hyprland. Sin `glass_fx`
+        # tampoco: queda solo la transparencia, con el desenfoque de Hyprland.
+        return cr.copy_path() if glass and self.settings['glass_fx'] and not self.windowed else None
+
+    def stroke_edge(self, cr, edge):
+        """El filo claro del vidrio, que además dice la urgencia: con un permiso esperando, un
+        halo rojo que respira; esperando tu respuesta, ámbar fijo; al terminar, un destello verde
+        que se apaga. Con movimiento reducido el halo no respira y el destello no se apaga."""
+        if not edge:
+            return
+        cr.append_path(edge)
+        now = time.monotonic()
+        state = self.view.key[1] if len(self.view.key) > 1 else ''
+        if state != self._edge_state:
+            self._edge_state, self.edge_since = state, now
+        age, calm = now - self.edge_since, self.motion_reduced()
+        if self.view.ask:
+            pulse = .5 if calm else .5 + .5 * math.sin(now * 2.6)
+            cr.set_source_rgba(*mascot.rgba('red')[:3], .45 + .35 * pulse)
+            cr.set_line_width(2)
+        elif state == 'waiting':
+            cr.set_source_rgba(*mascot.rgba('yellow')[:3], .55)
+            cr.set_line_width(1.6)
+        elif state == 'done' and (calm or age < FLASH_S):
+            fade = 1.0 if calm else 1 - age / FLASH_S
+            cr.set_source_rgba(*mascot.rgba('green')[:3], GLASS_EDGE + .6 * fade)
+            cr.set_line_width(1 + fade)
+        else:
+            cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
+            cr.set_line_width(1)
+        cr.stroke()
+
+    def view_fade(self, mode, now):
+        """0→1 durante FADE_S cuando cambia la vista (tablero → chat, Más → Ajustes…): la nueva
+        entra con un fundido en vez de aparecer de golpe. Sin fundido con movimiento reducido ni en la ventana."""
+        if mode != self._fade_mode:
+            self._fade_mode, self.fade_since = mode, now
+        if self.windowed or self.motion_reduced():
+            return 1.0
+        return clamp((now - self.fade_since) / FADE_S)
+
+    def fade_end(self, cr, fade):
+        if fade < 1:
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(fade * fade * (3 - 2 * fade))    # suavizado: lento al principio y al final
+
+    def fading(self):
+        return not self.windowed and not self.motion_reduced() and time.monotonic() - self.fade_since < FADE_S + FADE_S / 2 + 8 * STAGGER_S + ENTER_S
 
     def draw(self, _da, cr, width, _height):
         cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -1681,6 +1953,8 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             self.tip = self.card_span = self.chat_box = None
             return                      # lo tapa un panel de widgets: nada de lo de debajo se ve
 
+        self.boxes_away()               # el buscador de Contenedores no se queda en otro panel
+        self.vault_away()               # ni el campo de Claves; y la base se bloquea
         x0, w, h = self.island_rect(width)
         if h < 0.5 or w < 1:
             self.tip_pop = 0.0
@@ -1691,6 +1965,9 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
 
         now = time.monotonic()
         mode = self.target()
+        fade = self.view_fade(mode, now)
+        if fade < 1:
+            cr.push_group()             # la vista nueva entra con un fundido: se dibuja aparte y se pega con alfa
         pills = self.pills_h(mode)
         prev = self.preview_h(mode)
         card = self.card_h(mode)
@@ -1698,22 +1975,24 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.tip = self.card_span = self.chat_box = None
         if mode == 'chat':
             self.draw_chat(cr, x0, w, h, clamp((w - 420) / 120) * clamp((h - 300) / 200), now)
+            self.fade_end(cr, fade)
             cr.restore()
-            if edge:
-                cr.append_path(edge)
-                cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-                cr.set_line_width(1)
-                cr.stroke()
+            self.stroke_edge(cr, edge)
             self.chat_place(h)
             return
         if mode == 'projects':
             self.draw_projects(cr, x0, w, h, clamp((w - 420) / 120) * clamp((h - 90) / 60))
+            self.fade_end(cr, fade)
             cr.restore()
-            if edge:
-                cr.append_path(edge)
-                cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-                cr.set_line_width(1)
-                cr.stroke()
+            self.stroke_edge(cr, edge)
+            self.chat_place(h)
+            return
+        if mode in ('more', 'prefs', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro'):
+            {'more': self.draw_more, 'prefs': self.draw_prefs, 'boxes': self.draw_boxes, 'themes': self.draw_themes,
+             'gitflow': self.draw_gitflow, 'spotify': self.draw_spotify, 'servers': self.draw_servers, 'vault': self.draw_vault, 'usage': self.draw_usage, 'pomodoro': self.draw_pomodoro}[mode](cr, x0, w, h, clamp((w - 380) / 80) * clamp((h - 90) / 60))
+            self.fade_end(cr, fade)
+            cr.restore()
+            self.stroke_edge(cr, edge)
             self.chat_place(h)
             return
         if mode == 'board':
@@ -1742,14 +2021,10 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             self.draw_rows(cr, x0, w, head, below, rows, ALERT_ROWS if mode == 'board' else MAX_ROWS)
         if pills and full_h > head:
             self.draw_pills(cr, x0, w, full_h, below)
+        self.fade_end(cr, fade)
         cr.restore()
         self.chat_place(h)              # la caja del mini chat, si un desglose dejó su sitio
-        if edge:
-            # El filo claro es lo que hace que el fondo translúcido se lea como vidrio.
-            cr.append_path(edge)
-            cr.set_source_rgba(*themes.glow(), GLASS_EDGE)
-            cr.set_line_width(1)
-            cr.stroke()
+        self.stroke_edge(cr, edge)      # el filo claro es lo que hace que el fondo translúcido se lea como vidrio
         if self.tip or self.tip_pop:
             self.draw_tip(cr, width, full_h, now)
 
@@ -1795,6 +2070,7 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
                 self.draw_minis(cr, x0, w, h, pet_alpha * clamp((w - SIZES['peek'][0]) / 20))
             if mode in ('petit', 'peek'):
                 self.draw_reply_count(cr, x0, w, pet_alpha)
+                self.draw_context_line(cr, x0, w, h, pet_alpha)
         elif mode == 'hidden':
             self.draw_reply_count(cr, x0, w, 1.0, h)
 
@@ -1831,6 +2107,28 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         if ask_alpha > 0 and text_alpha > 0:
             self.draw_buttons(cr, x0 + w - 18, full_h - 14, ask_alpha * text_alpha)
         return full_h, head, text_alpha
+
+    def draw_context_line(self, cr, x0, w, h, alpha):
+        """Con la isla compacta, una raya fina abajo con lo lleno que va el contexto de la sesión
+        que se muestra: avanza suave y toma el color de aviso (verde, ámbar, rojo) según el %."""
+        best = self.view.session
+        pct = best.context if best and best.context >= CONTEXT_SHOW else 0.0
+        self.ctx_line += (pct - self.ctx_line) * (1.0 if self.motion_reduced() else .12)
+        if self.ctx_line < .5 or alpha <= 0:
+            return
+        left, right, y = x0 + 16, x0 + w - 16, h - 4
+        if right - left < 20:
+            return
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_width(2)
+        cr.move_to(left, y)
+        cr.line_to(right, y)
+        cr.set_source_rgba(*themes.glow(), .10 * alpha)
+        cr.stroke()
+        cr.move_to(left, y)
+        cr.line_to(left + (right - left) * min(self.ctx_line, 100) / 100, y)
+        cr.set_source_rgba(*rgb(self.colors[paint.context_role(self.ctx_line)]), .85 * alpha)
+        cr.stroke()
 
     def draw_reply_count(self, cr, x0, w, alpha, strip=0):
         """Cuántas respuestas de agentes esperan, para cuando el tablero no se
@@ -1956,6 +2254,14 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             labels[s.sid] = label if seen[label] == 1 else f'{label} {seen[label]}'
         return labels
 
+    def enter(self, i, now):
+        """Cuánto ha entrado la tarjeta número `i` al abrirse el tablero: una tras otra, cada una
+        STAGGER_S después de la anterior. Sin escalonado con movimiento reducido ni en la ventana."""
+        if self.windowed or self.motion_reduced():
+            return 1.0
+        t = clamp((now - self.fade_since - FADE_S / 2 - i * STAGGER_S) / ENTER_S)
+        return t * t * (3 - 2 * t)
+
     def draw_board(self, cr, x0, w, body, alpha, now):
         """El tablero: las pestañas y, de la sesión elegida, su familia. Los
         que trabajan van al frente y los libres a la banca; con todos
@@ -1978,12 +2284,12 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             ch = (body - BOARD_GAP) / 2 if rows == 2 else body
             for i, member in enumerate(team):
                 self.draw_member(cr, s, member, left + (i % cols) * (cw + BOARD_GAP),
-                                 top + (i // cols) * (ch + BOARD_GAP), cw, ch, alpha, now)
+                                 top + (i // cols) * (ch + BOARD_GAP), cw, ch, alpha * self.enter(i, now), now)
             return
         stage = width - BENCH_W - BOARD_GAP
         cw = (stage - (len(front) - 1) * BOARD_GAP) / len(front)
         for i, member in enumerate(front):
-            self.draw_member(cr, s, member, left + i * (cw + BOARD_GAP), top, cw, body, alpha, now)
+            self.draw_member(cr, s, member, left + i * (cw + BOARD_GAP), top, cw, body, alpha * self.enter(i, now), now)
         self.draw_bench(cr, s, [m for m in team if not m.busy], left + stage + BOARD_GAP, top,
                         BENCH_W, body, alpha)
 
@@ -2064,10 +2370,18 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         # sus pasos.
         quad, column = ch < 100, cw < 200 and ch >= 100
         wide = cw >= 300 and not quad
-        if column:
-            size, fx, fy = 56, x + cw / 2, y + 42
-            tx, ty, tw = x + 12, y + 78, cw - 24
+        # Un libre en un cuadro estrecho (los diez en cinco columnas): la cara arriba y el nombre y su
+        # estado centrados debajo, a todo el ancho de la tarjeta. De lado el nombre se quedaba en 3 letras.
+        stacked = quad and cw < 180 and not busy
+        if column or stacked:
+            if stacked:
+                size, fx, fy = 34, x + cw / 2, y + 24
+                tx, ty, tw = x + 8, y + 44, cw - 16
+            else:
+                size, fx, fy = 56, x + cw / 2, y + 42
+                tx, ty, tw = x + 12, y + 78, cw - 24
             sx, sw = tx, tw
+            column = True
         elif quad and cw < 180:
             # En cuadro y estrecho (toda la familia a la vez): la cara más
             # chica, para que quepa el nombre del personaje.
@@ -2121,7 +2435,7 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         if not busy:
             note = (('esperando' if s.delegating else 'en reposo') if role == MAIN_ROLE
                     else 'encargar ›' if over else 'libre')
-            self.put(cr, note, FONT_DETAIL, x + cw / 2 if column else tx + 14, ty + 20, MUTED_COLOR,
+            self.put(cr, note, FONT_DETAIL, x + cw / 2 if column else tx + 14, ty + (17 if stacked else 20), MUTED_COLOR,
                      alpha * .8, tw, .5 if column else 0)
             return
         if member.state == 'permission':
@@ -2539,32 +2853,32 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             cr.move_to(cx + (cpw - cw) / 2, y + (PILL_H - ch) / 2)
             cr.set_source_rgba(*TITLE_COLOR[:3], alpha)
             PangoCairo.show_layout(cr, chat)
-            # Y, antes, la de los proyectos, para empezar en cualquiera.
-            plus = self._layout(cr, '+', FONT_PILL)
-            qw, qh = plus.get_pixel_size()
-            qpw = qw + 16
-            qx = cx - PILL_GAP - qpw
-            over_plus = qx <= px <= qx + qpw and y <= py <= y + PILL_H
-            mascot.box(cr, qx, y, qpw, PILL_H, PILL_H / 2)
-            cr.set_source_rgba(*themes.glow(), (.13 if over_plus else .07) * alpha)
+            # Y, antes, la de «Más»: Flujos, Proyectos y Ajustes, que no caben en el pie.
+            more = self._layout(cr, 'Más', FONT_PILL)
+            mw, mh = more.get_pixel_size()
+            mpw = mw + 16
+            mx = cx - PILL_GAP - mpw
+            over_more = mx <= px <= mx + mpw and y <= py <= y + PILL_H
+            mascot.box(cr, mx, y, mpw, PILL_H, PILL_H / 2)
+            cr.set_source_rgba(*themes.glow(), (.13 if over_more else .07) * alpha)
             cr.fill()
-            cr.move_to(qx + (qpw - qw) / 2, y + (PILL_H - qh) / 2)
+            cr.move_to(mx + (mpw - mw) / 2, y + (PILL_H - mh) / 2)
             cr.set_source_rgba(*TITLE_COLOR[:3], alpha)
-            PangoCairo.show_layout(cr, plus)
-            self.pills.append((projectview.PROJECTS_PILL, qx, y, qpw, PILL_H))
-            # Y la de los workflows: sus cadenas de agentes.
-            flows = self._layout(cr, 'Flujos', FONT_PILL)
-            fw, fh = flows.get_pixel_size()
-            fpw = fw + 16
-            fx = qx - PILL_GAP - fpw
-            over_flows = fx <= px <= fx + fpw and y <= py <= y + PILL_H
-            mascot.box(cr, fx, y, fpw, PILL_H, PILL_H / 2)
-            cr.set_source_rgba(*themes.glow(), (.13 if over_flows else .07) * alpha)
+            PangoCairo.show_layout(cr, more)
+            # Y, antes que «Más», la nota de Spotify: abre su panel.
+            note = self._layout(cr, spotifyview.SPOTIFY_LABEL, FONT_PILL)
+            nw, nh = note.get_pixel_size()
+            npw = nw + 16
+            nx = mx - PILL_GAP - npw
+            over_note = nx <= px <= nx + npw and y <= py <= y + PILL_H
+            mascot.box(cr, nx, y, npw, PILL_H, PILL_H / 2)
+            cr.set_source_rgba(*themes.glow(), (.13 if over_note else .07) * alpha)
             cr.fill()
-            cr.move_to(fx + (fpw - fw) / 2, y + (PILL_H - fh) / 2)
+            cr.move_to(nx + (npw - nw) / 2, y + (PILL_H - nh) / 2)
             cr.set_source_rgba(*TITLE_COLOR[:3], alpha)
-            PangoCairo.show_layout(cr, flows)
-            self.pills.insert(len(self.pills) - 1, (workflowview.WF_PILL, fx, y, fpw, PILL_H))    # en su orden, de izquierda a derecha
+            PangoCairo.show_layout(cr, note)
+            self.pills.append((spotifyview.SPOTIFY_PILL, nx, y, npw, PILL_H))
+            self.pills.append((moreview.MORE_PILL, mx, y, mpw, PILL_H))
             self.pills.append((CHAT_PILL, cx, y, cpw, PILL_H))
         over = x <= px <= x + pw and y <= py <= y + PILL_H
         mascot.box(cr, x, y, pw, PILL_H, PILL_H / 2)
@@ -2642,9 +2956,9 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         self.tip_shadow(cr, shape, top, width, alpha)
         cr.append_path(shape)
         # Con comandos se lee más rato: en vidrio va más opaca que la isla.
-        cr.set_source_rgba(*ISLAND_BG[:3], (TIP_GLASS_ALPHA if glass else ISLAND_BG[3]) * alpha)
+        cr.set_source_rgba(*ISLAND_BG[:3], (fonts.glass(min(.97, self.glass_pct() / 100 + TIP_EXTRA)) if glass else ISLAND_BG[3]) * alpha)
         cr.fill_preserve()
-        if glass:
+        if glass and self.settings['glass_fx']:
             sheen = cairo.LinearGradient(0, y, 0, y + h / 2)
             sheen.add_color_stop_rgba(0, *themes.glow(), TIP_SHEEN * alpha)
             sheen.add_color_stop_rgba(1, *themes.glow(), 0)
@@ -2982,10 +3296,10 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
                     self.toggle_source(key)
                 elif key == CHAT_PILL:
                     self.open_chat(typing=True)
-                elif key == projectview.PROJECTS_PILL:
-                    self.toggle_projects()
-                elif key == workflowview.WF_PILL:
-                    self.toggle_workflows()
+                elif key == moreview.MORE_PILL:
+                    self.toggle_more()
+                elif key == spotifyview.SPOTIFY_PILL:
+                    self.toggle_spotify()
                 return
         for s, ry, rh in self.rows:
             if ry <= y < ry + rh:
@@ -3002,7 +3316,7 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
             if hx <= x <= hx + hw and hy <= y <= hy + hh:
                 self.on_hit(kind, key)
                 return
-        if self.windowed or self.target() in ('board', 'chat', 'projects') or (self.rows and y > self.rows[0][1]):
+        if self.windowed or self.target() in ('board', 'chat', 'projects', 'prefs', 'more', 'boxes', 'themes', 'gitflow', 'spotify', 'servers', 'vault', 'usage', 'pomodoro') or (self.rows and y > self.rows[0][1]):
             return                      # en la ventana, un clic en el vacío no hace nada
         if x < x0 + 12 + PET + 4:
             self.poke()
@@ -3015,6 +3329,36 @@ class Island(chatview.ChatView, projectview.ProjectView, workflowview.WorkflowVi
         de proyectos y sus atajos para empezar en uno."""
         if kind in ('project', 'projects', 'start'):
             self.on_project_hit(kind, key)
+            return
+        if kind == 'prefs':
+            self.on_prefs_hit(key)
+            return
+        if kind == 'more':
+            self.on_more_hit(key)
+            return
+        if kind == 'boxes':
+            self.on_boxes_hit(key)
+            return
+        if kind == 'themes':
+            self.on_themes_hit(key)
+            return
+        if kind == 'gitflow':
+            self.on_gitflow_hit(key)
+            return
+        if kind == 'spotify':
+            self.on_spotify_hit(key)
+            return
+        if kind == 'servers':
+            self.on_servers_hit(key)
+            return
+        if kind == 'vault':
+            self.on_vault_hit(key)
+            return
+        if kind == 'usage':
+            self.on_usage_hit(key)
+            return
+        if kind == 'pomodoro':
+            self.on_pomodoro_hit(key)
             return
         if kind == 'chat':
             self.on_chat_hit(key)

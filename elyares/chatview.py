@@ -91,6 +91,7 @@ from gi.repository import Gtk4LayerShell as LayerShell
 from . import chat, fonts, mascot, paint, pomodoro, projects, settings, state, store, themes
 
 CHAT_W, CHAT_H = 600, 620     # el panel: ancho de la isla con vista previa, y alto
+STREAM_EVERY = 0.066          # entre una vista rehecha y la siguiente mientras Claude escribe (~15 por segundo)
 CHAT_PAD = 16                 # margen por dentro
 CHAT_HEAD = 50                # la cabecera: mascota, título y cómo va
 CHAT_FACE = 34                # la mascota de la cabecera
@@ -235,6 +236,8 @@ class ChatView:
         self.da.add_controller(scroll)
 
     def chat_theme(self):
+        if hasattr(self, 'boxes_theme'):
+            self.boxes_theme()
         """El cursor de la caja, en el color de acento del tema."""
         if getattr(self, 'chat_css', None) is not None:
             self.chat_css.load_from_string(CSS % (themes.get()['chat_ink'], mascot.accent('engineer'), f'{fonts.scaled("10")}pt'))
@@ -482,7 +485,7 @@ class ChatView:
             self.chat_cache.clear()
             self.chat_scroll, self.chat_menu = 0.0, None
         self.chat_open, self.off = True, False
-        self.projects_open = False
+        self.projects_open = self.prefs_open = False
         self.chat_claim('chat')
         if carry:
             self.chat_recall()          # y la caja muestra el de la que se abre (vacío si no tiene)
@@ -493,12 +496,32 @@ class ChatView:
             self.chat_type(True)
         self.ensure_tick()
 
+    def kb_sync(self):
+        """Pide el teclado a Hyprland cuando hace falta: mientras se escribe en
+        algo, y también con el ratón encima de la isla si hay un campo a la vista.
+        Sin esto el primer clic solo pedía el teclado y había que darlo dos veces."""
+        win = getattr(self, 'win', None)
+        if win is None or self.windowed:
+            return                      # la ventana de la app tiene el teclado de una app normal
+        field = self.chat_open or self.boxes_open or self.vl_open
+        want = (self.chat_typing or self.box_typing or self.vl_typing
+                or (getattr(self, 'hover', False) and field))
+        if want == getattr(self, 'kb_on', None):
+            return
+        self.kb_on = want
+        LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND if want
+                                     else LayerShell.KeyboardMode.NONE)
+
     def on_focus_change(self, win, _pspec):
         """El teclado se fue a otra ventana (un clic en la terminal de abajo):
-        la isla deja de creer que se está escribiendo en ella."""
+        la isla deja de creer que se está escribiendo en ella. Y al revés: si lo
+        recibe con el chat a la vista, el campo del chat ya está listo para teclear."""
         active = win.is_active()
         if getattr(self, 'was_active', False) and not active and self.chat_typing:
             self.chat_type(False)
+        elif (active and not getattr(self, 'was_active', False) and not self.chat_typing
+              and self.chat_open and not self.boxes_open and not self.vl_open):
+            self.chat_type(True)
         self.was_active = active
 
     def close_chat(self):
@@ -533,10 +556,7 @@ class ChatView:
         """Toma el teclado para escribir, o lo suelta."""
         self.chat_typing = bool(on) and (self.chat_open or self.briefing() is not None)
         self.chat_keyed = time.monotonic()
-        win = getattr(self, 'win', None)
-        if win is not None:
-            LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND if self.chat_typing
-                                         else LayerShell.KeyboardMode.NONE)
+        self.kb_sync()
         if self.chat_typing and self.entry is not None:
             self.entry_box.set_visible(True)
             self.entry.grab_focus()
@@ -545,6 +565,7 @@ class ChatView:
     def chat_tick(self, now):
         """Cada segundo: suelta el teclado si hace rato que no se teclea,
         duerme las conversaciones que no se usan y las guarda si cambiaron."""
+        self.kb_sync()                  # un panel que se abre con el ratón encima también pide el teclado
         # En la ventana el teclado es el de una app normal: lo suelta el foco, no el reloj.
         if self.chat_typing and not self.windowed and now - self.chat_keyed > CHAT_IDLE_SECS:
             if self.chat_open:
@@ -707,6 +728,8 @@ class ChatView:
 
     # ── lo que llega de Claude ──────────────────────────────────────────────
 
+    _stream_at = 0.0
+
     def on_chat(self, event, c=None):
         c = c or self.chat
         if c is None:
@@ -738,7 +761,14 @@ class ChatView:
             self.log(f'chat {c.name} · {c.project}: {"aviso de respuesta" if not why else "sin aviso, " + why}')
             if not why:
                 self.chat_notice(c)
-        if event.get('type') != 'stream_event':
+        if event.get('type') == 'stream_event':
+            # Cada token trae un evento: rehacer la vista y guardar el modelo por cada uno
+            # tenía a la isla al 60 % de un núcleo. El texto ya está en `c`; se pinta a ~15 fps.
+            now = time.monotonic()
+            if now - self._stream_at < STREAM_EVERY:
+                return GLib.SOURCE_REMOVE       # el paso lento (12 fps) pinta lo que falte
+            self._stream_at = now
+        else:
             self.chat_save()
         self.refresh()
         self.ensure_tick()
@@ -920,8 +950,13 @@ class ChatView:
         found = self.suggestions()
         text = self.chat_text()
         if self.quiz() is not None and text.strip():
-            # Con una pregunta delante, lo escrito es «otra respuesta».
-            self.quiz_answer(text.strip())
+            # Con una pregunta delante, lo escrito es «otra respuesta»; si se
+            # pulsó «Tengo una duda», es la duda y Claude la contesta.
+            if self.chat_quiz.get('doubt'):
+                self.chat.doubt_questions(text.strip())
+                self.chat_quiz = None
+            else:
+                self.quiz_answer(text.strip())
             self.chat_set_text('')
             self.chat_release()
             self.refresh()
@@ -1063,7 +1098,7 @@ class ChatView:
 
     def on_chat_scroll(self, _ctrl, _dx, dy):
         if not (self.chat_open and self.target() == 'chat'):
-            return False
+            return self.wheel_tab(dy)       # fuera del chat, la rueda cambia de sesión en el tablero
         self.chat_scroll = max(0.0, self.chat_scroll - dy * CHAT_SCROLL)
         self.ensure_tick()
         return True
@@ -1126,6 +1161,12 @@ class ChatView:
                 self.quiz_pick(int(key[9:]))
             elif key == 'chat-next':
                 self.quiz_next()
+            elif key == 'chat-doubt':
+                self.quiz()['doubt'] = True
+                self.chat_type(True)
+                self.refresh()
+                self.ensure_tick()
+                return
         else:
             self.chat.answer(key == 'chat-allow')
             self.chat_quiz = None
@@ -1978,11 +2019,14 @@ class ChatView:
                 self.put(cr, desc, FONT_STEP, left + 18, row + 21, soft, alpha, width=width - 36)
             row += CHAT_OPT_H + 4
         by = y + height - 8 - 22
-        self.put(cr, 'o escribe otra respuesta y Enter', FONT_STEP, left + 12, by + 3, soft, alpha, width=width - 200)
+        doubt = quiz.get('doubt')
+        self.put(cr, 'Escribe tu duda y Enter' if doubt else 'o escribe otra respuesta y Enter', FONT_STEP,
+                 left + 12, by + 3, color if doubt else soft, alpha, width=width - 330)
         right = left + width - 12
         self.draw_button(cr, 'chat-deny', 'Omitir', right - 84, by, False, alpha)
+        self.draw_button(cr, 'chat-doubt', 'Tengo una duda', right - 84 - 8 - 120, by, doubt, alpha, 120)
         if q['multi'] and quiz['marked']:
-            self.draw_button(cr, 'chat-next', 'Listo', right - 2 * 84 - 8, by, True, alpha)
+            self.draw_button(cr, 'chat-next', 'Listo', right - 84 - 8 - 120 - 8 - 84, by, True, alpha)
 
     def draw_chat_ask(self, cr, left, y, width, alpha, height=CHAT_ASK_H):
         """La tarjeta del permiso, encima de la caja."""
