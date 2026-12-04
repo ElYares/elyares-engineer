@@ -84,7 +84,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
 from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
-               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, sound, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, usage, usageview, vault, vaultview, windowframe, windowview,
+               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, snapshot, sound, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, uisock, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
 from .state import MAIN_ROLE, Member, Model, elapsed  # noqa: E402
 
@@ -434,6 +434,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
 
         ipc.serve(lambda msg, req: GLib.idle_add(self.on_socket, msg, req),
                   lambda req: GLib.idle_add(self.on_gone, req))
+        self.ui_rev, self.ui = 0, uisock.Publisher()
+        self.ui.start()                 # el estado de la isla, para quien la dibuje por fuera
         hypr.listen(lambda name: GLib.idle_add(self.on_focused_monitor, name))
         Gdk.Display.get_default().get_monitors().connect('items-changed', self.on_monitors_changed)
         # Los vigilantes corren siempre y miran la preferencia en cada vuelta:
@@ -565,6 +567,13 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         if pet in sound.SOUNDS and self.settings.get('sounds') and not self.dnd:
             sound.play(pet)
 
+    def publish_state(self, v):
+        """El estado de la isla, a quien la dibuje por fuera (`uisock`): solo si cambió."""
+        ui = getattr(self, 'ui', None)
+        if ui is not None:
+            self.ui_rev += 1
+            ui.publish(snapshot.build(v, self.ui_rev, time.monotonic(), self.dnd, self.settings['pinned']))
+
     def refresh(self):
         v = self.model.view(pin=self.pin)
         if self.dnd and v.mode != 'hidden' and v.pet != 'permission':
@@ -589,6 +598,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         if v.key != self.view.key:
             self.key_since = time.monotonic()
         self.view = v
+        self.publish_state(v)
         if changed or v.mode != 'hidden':
             self.ensure_tick()
         data = self.model.dump()

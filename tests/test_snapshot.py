@@ -1,0 +1,61 @@
+"""El estado de la isla como datos puros, para el frontend nuevo."""
+
+import json
+import unittest
+from unittest import mock
+
+from elyares import snapshot, state
+from elyares.state import Model
+
+T = 1000.0
+CWD = '/x/proj'
+
+
+class Instantanea(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(state, 'project_root', lambda cwd: cwd)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.m = Model()
+
+    def send(self, event, sid='a', **extra):
+        self.m.handle({'event': event, 'session_id': sid, 'cwd': CWD, **extra}, None, now=T)
+
+    def build(self, **kw):
+        return snapshot.build(self.m.view(now=T), rev=7, now=T, **kw)
+
+    def test_sin_sesiones_esta_escondida_y_es_json(self):
+        snap = self.build()
+        self.assertEqual(snap['view']['mode'], 'hidden')
+        self.assertEqual(snap['sessions'], [])
+        self.assertEqual((snap['v'], snap['rev']), (snapshot.VERSION, 7))
+        json.dumps(snap)                                    # todo se puede mandar por un socket
+
+    def test_una_sesion_trabajando(self):
+        self.send('start')
+        self.send('tool', tool_name='Bash', tool_input={'command': 'npm test'})
+        snap = self.build()
+        s = snap['sessions'][0]
+        self.assertEqual((s['state'], s['proj']), ('working', 'proj'))
+        self.assertEqual(snap['view']['pet'], 'working')
+        self.assertEqual([m['role'] for m in s['team']][:1], ['engineer'])
+        self.assertTrue(s['team'][0]['busy'])
+        json.dumps(snap)
+
+    def test_un_permiso_pide_botones_y_lo_dice(self):
+        self.send('start')
+        req = mock.Mock(done=False)
+        self.m.handle({'event': 'ask', 'session_id': 'a', 'cwd': CWD, 'tool_name': 'Bash',
+                       'tool_input': {'command': 'rm x'}}, req, now=T)
+        snap = self.build()
+        self.assertTrue(snap['view']['ask'])
+        self.assertTrue(snap['sessions'][0]['asking'])
+        self.assertEqual(snap['sessions'][0]['ask_tool'], 'Bash')
+
+    def test_trae_no_molestar_y_fijada(self):
+        snap = self.build(dnd=True, pinned=True)
+        self.assertTrue(snap['dnd'] and snap['pinned'])
+
+
+if __name__ == '__main__':
+    unittest.main()
