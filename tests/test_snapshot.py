@@ -52,6 +52,20 @@ class Instantanea(unittest.TestCase):
         self.assertTrue(snap['sessions'][0]['asking'])
         self.assertEqual(snap['sessions'][0]['ask_tool'], 'Bash')
 
+    def test_el_contrato_trae_las_claves_que_qml_lee(self):
+        """QML lee estas claves por nombre: quitar o renombrar una rompe la isla sin avisar."""
+        self.send('start')
+        self.send('tool', tool_name='Bash', tool_input={'command': 'ls'})
+        snap = self.build()
+        self.assertGreaterEqual(set(snap), {'v', 'rev', 'dnd', 'pinned', 'tab', 'view', 'sessions'})
+        self.assertGreaterEqual(set(snap['view']), {'mode', 'pet', 'title', 'detail', 'count', 'ask', 'role', 'agent_name', 'sid'})
+        self.assertGreaterEqual(set(snap['sessions'][0]), {
+            'sid', 'proj', 'state', 'detail', 'tool', 'context', 'role', 'accent', 'asking', 'ask_tool',
+            'alert', 'tone', 'tint', 'label', 'since_s', 'team'})
+        self.assertGreaterEqual(set(snap['sessions'][0]['team'][0]), {
+            'role', 'accent', 'name', 'state', 'busy', 'detail', 'since_s'})
+        self.assertRegex(snap['sessions'][0]['accent'], r'^#[0-9a-fA-F]{6}$')
+
     def test_trae_la_sesion_que_el_usuario_eligio_ver(self):
         self.assertEqual(self.build(tab='b')['tab'], 'b')
         self.assertEqual(self.build()['tab'], '')
