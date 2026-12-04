@@ -572,7 +572,9 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         ui = getattr(self, 'ui', None)
         if ui is not None:
             self.ui_rev += 1
-            ui.publish(snapshot.build(v, self.ui_rev, time.monotonic(), self.dnd, self.settings['pinned']))
+            shown = self.tab_session()
+            ui.publish(snapshot.build(v, self.ui_rev, time.monotonic(), self.dnd, self.settings['pinned'],
+                                      shown.sid if shown else ''))
 
     def refresh(self):
         v = self.model.view(pin=self.pin)
@@ -862,7 +864,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             # Con el teclado: la pestaña que sigue, o el desglose del que sigue.
             self.off = False
             if order == 'tab':
-                self.next_tab()
+                step = (msg or {}).get('step')
+                self.step_tab(step if step in (-1, 1) else 1)       # -1: la anterior (la rueda hacia arriba)
             else:
                 self.next_focus()
             self.expand(KEY_OPEN_SECS)

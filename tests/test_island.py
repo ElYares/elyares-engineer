@@ -879,6 +879,16 @@ class Tablero(Dibujo):
         self.isl.on_hit('tab', other)
         self.isl.go.assert_called_once_with(self.isl.model.sessions[other])
 
+    def test_la_orden_tab_acepta_ir_a_la_anterior(self):
+        self.isl.expand = mock.Mock()
+        self.work('alfa')
+        self.work('zeta')
+        self.isl.tab = 'alfa'
+        self.isl.on_control('tab', {'step': -1})
+        self.assertEqual(self.isl.tab, 'zeta')          # de la primera da la vuelta a la última
+        self.isl.on_control('tab', {'step': 7})         # un paso que no es ±1 vale como «la que sigue»
+        self.assertEqual(self.isl.tab, 'alfa')
+
     def test_con_el_teclado_la_pestana_y_el_desglose_que_siguen(self):
         self.isl.expand = mock.Mock()
         self.work('alfa', 'elyares-auditor')

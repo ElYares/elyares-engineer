@@ -57,24 +57,42 @@ PanelWindow {
     Socket {
         id: cmd
         property string pending: ""
+        property int step: 0
         path: Quickshell.env("XDG_RUNTIME_DIR") + "/elyares.sock"
         onConnectedChanged: {
             if (connected && pending !== "") {
-                write(JSON.stringify({ control: pending }) + "\n"); flush(); pending = ""
+                write(JSON.stringify(step ? { control: pending, step: step } : { control: pending }) + "\n"); flush(); pending = ""
                 closeCmd.start()
             }
         }
     }
     Timer { id: closeCmd; interval: 300; onTriggered: cmd.connected = false }
-    function send(order) { cmd.pending = order; cmd.connected = true }
+    function send(order, step) { cmd.pending = order; cmd.step = step === undefined ? 0 : step; cmd.connected = true }
 
     // Los colores de aviso no son del tema.
     function petColor(p) {
         return p === "permission" ? "#ff4d5e" : p === "working" ? "#35d07f" : p === "done" ? "#35d07f"
              : p === "annoyed" ? "#ff4d5e" : p === "waiting" ? "#ffd23f" : win.accent
     }
+    function stateColor(st) {
+        return st === "permission" || st === "alert" ? "#ff4d5e" : st === "working" || st === "done" ? "#35d07f"
+             : st === "waiting" ? "#ffd23f" : win.accent
+    }
     readonly property var view: snap.view
-    readonly property var best: snap.sessions.length ? snap.sessions[0] : null
+    // La sesión que se ve: la que el usuario eligió (rueda o teclado) o, si no hay, la más urgente.
+    readonly property int bestIndex: {
+        for (let i = 0; i < snap.sessions.length; i++) if (snap.sessions[i].sid === snap.tab) return i
+        return 0
+    }
+    // La sesión que pide permiso (puede no ser la que se ve).
+    readonly property var asker: {
+        for (let i = 0; i < snap.sessions.length; i++) if (snap.sessions[i].asking) return snap.sessions[i]
+        return null
+    }
+    readonly property var best: {
+        for (let i = 0; i < snap.sessions.length; i++) if (snap.sessions[i].sid === snap.tab) return snap.sessions[i]
+        return snap.sessions.length ? snap.sessions[0] : null
+    }
 
     // ── abrir con pausa del ratón ─────────────────────────────────────────
     property bool open: false
@@ -109,6 +127,21 @@ PanelWindow {
         }
         Connections { target: win; function onAskingChanged() { if (win.asking) shake.restart() } }
 
+        // La rueda cambia de sesión (abajo la siguiente, arriba la anterior), un cambio cada 250 ms.
+        property double lastWheel: 0
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.NoButton                 // solo la rueda: los clics siguen siendo de los botones
+            onWheel: wheel => {
+                const now = Date.now()
+                if (snap.sessions.length < 2 || now - pill.lastWheel < 250 || !wheel.angleDelta.y) return
+                pill.lastWheel = now
+                win.send("tab", wheel.angleDelta.y < 0 ? 1 : -1)
+            }
+        }
+        // El clic del medio fija o suelta la isla, como en la de Python.
+        TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: win.send("pin") }
+
         HoverHandler {
             onHoveredChanged: { if (hovered) { closeT.stop(); openT.start() } else { openT.stop(); closeT.start() } }
         }
@@ -117,18 +150,34 @@ PanelWindow {
         Rectangle {
             id: dot
             x: 14; y: 11; width: 18; height: 18; radius: 9
-            color: win.petColor(win.view.pet)
+            color: win.asking ? "#ff4d5e" : win.best ? win.stateColor(win.best.state) : win.accent
             Behavior on color { ColorAnimation { duration: 250 } }
         }
         Text {
             x: 44; y: 7
-            width: pill.width - 60
+            width: pill.width - 60 - (snap.sessions.length > 1 ? 52 : 0)
             elide: Text.ElideRight
             color: win.fg
             font.pixelSize: 14
             text: !win.online ? "sin conexión con elyares-engineer"
-                : win.view.title ? win.view.title + (win.view.detail ? "  ·  " + win.view.detail : "")
-                : win.best ? win.best.proj + "  ·  " + win.best.state : "sin sesiones"
+                : win.asking ? (win.asker ? win.asker.proj : "") + "  ·  pide permiso"
+                : win.best ? win.best.proj + "  ·  " + (win.best.tool ? win.best.tool : win.best.state)
+                : "sin sesiones"
+        }
+        Rectangle {                                  // «2/3»: qué sesión se ve de cuántas
+            visible: snap.sessions.length > 1
+            anchors.right: parent.right; anchors.rightMargin: 12; y: 8
+            width: counter.width + 14; height: 22; radius: 11
+            color: Qt.rgba(1, 1, 1, 0.12)
+            Text { id: counter; anchors.centerIn: parent; color: win.fg; font.pixelSize: 12; font.bold: true
+                   text: (win.bestIndex + 1) + "/" + snap.sessions.length }
+            // Clic izquierdo: la sesión que sigue. Clic derecho: la anterior.
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: mouse => win.send("tab", mouse.button === Qt.RightButton ? -1 : 1)
+            }
         }
         Rectangle {                                  // la raya de contexto
             visible: win.best && win.best.context >= 1
@@ -144,7 +193,7 @@ PanelWindow {
             x: 16; y: 48; width: pill.width - 32; height: 60
             Text {
                 width: parent.width; elide: Text.ElideRight; color: win.fg; font.pixelSize: 13
-                text: win.best ? (win.best.ask_tool ? win.best.ask_tool + ": " : "") + win.best.tool : ""
+                text: win.asker ? (win.asker.ask_tool ? win.asker.ask_tool + ": " : "") + win.asker.tool : ""
             }
             Row {
                 anchors.right: parent.right; y: 26; spacing: 8
@@ -173,8 +222,10 @@ PanelWindow {
                 model: snap.sessions
                 delegate: Column {
                     width: parent.width; spacing: 4
+                    opacity: index === win.bestIndex ? 1 : 0.5
+                    Behavior on opacity { NumberAnimation { duration: 160 } }
                     Text {
-                        text: modelData.proj + "  ·  " + modelData.state + (modelData.context >= 1 ? "  ·  " + Math.round(modelData.context) + "%" : "")
+                        text: (index === win.bestIndex ? "▸ " : "   ") + modelData.proj + "  ·  " + modelData.state + (modelData.context >= 1 ? "  ·  " + Math.round(modelData.context) + "%" : "")
                         color: win.fg; font.pixelSize: 13
                     }
                     Flow {
