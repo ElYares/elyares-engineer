@@ -84,7 +84,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
 from . import (actions, boxview, chatview, coffe, commands, devherd, fonts, github, gitflowview, hypr, ipc, mascot, paint,  # noqa: E402
-               moreview, pomodoroview, pomoisland, preview, prefsview, projectview, remote, settings, serversview, snapshot, sound, sources, spotifyview, state, store, terminal, testrun, theme, themes, themeview, uisock, usage, usageview, vault, vaultview, windowframe, windowview,
+               moreview, panels, pomodoroview, pomoisland, preview, prefsview, projectview, remote, servers, settings, serversview, snapshot, sound, sources, spotify, spotifyview, state, store, terminal, testrun, theme, themes, themeview, uisock, usage, usageview, vault, vaultview, windowframe, windowview,
                workflowview)
 from .state import MAIN_ROLE, Member, Model, elapsed  # noqa: E402
 
@@ -436,6 +436,8 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                   lambda req: GLib.idle_add(self.on_gone, req))
         self.ui_rev, self.ui = 0, uisock.Publisher()
         self.ui.start()                 # el estado de la isla, para quien la dibuje por fuera
+        self.panels, self.ui_panels, self.ui_want = panels.Panels(), None, ''
+        GLib.timeout_add_seconds(1, self.poll_panels)
         hypr.listen(lambda name: GLib.idle_add(self.on_focused_monitor, name))
         Gdk.Display.get_default().get_monitors().connect('items-changed', self.on_monitors_changed)
         # Los vigilantes corren siempre y miran la preferencia en cada vuelta:
@@ -574,7 +576,78 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.ui_rev += 1
             shown = self.tab_session()
             ui.publish(snapshot.build(v, self.ui_rev, time.monotonic(), self.dnd, self.settings['pinned'],
-                                      shown.sid if shown else ''))
+                                      shown.sid if shown else '', self.ui_panels))
+
+    def ui_chat_order(self, order, text, peer):
+        """Escribir en el chat de la sesión a la vista (o cortarlo) desde el frontend en QML. Devuelve por qué
+        no lo hizo, o ''. Como «Permitir», no lo puede pedir un proceso lanzado por Claude: hablaría solo."""
+        if not peer or 'claude' in peer:
+            return 'el chat no se maneja desde una sesión de Claude'
+        shown = self.tab_session()
+        cwd = getattr(shown, 'cwd', '') if shown else ''
+        if not cwd:
+            return 'no hay una sesión a la vista'
+        c = self.chat_for('', cwd)
+        if order == 'say_stop':
+            c.interrupt()
+        elif not c.send(str(text)[:8000]):
+            return 'no se pudo mandar'
+        self.ensure_tick()
+        return ''
+
+    def ui_flow_order(self, order, name, peer):
+        """Lanzar o detener un workflow desde QML. Como el chat, no se pide desde una sesión de Claude."""
+        if not peer or 'claude' in peer:
+            return 'los workflows no se manejan desde una sesión de Claude'
+        if order == 'flow_stop':
+            if self.wf_run is None or not self.wf_run.running:
+                return 'no hay ninguno corriendo'
+            self.workflow_stop()
+            return ''
+        found = next((w for w in self.workflows if w.name == name), None)
+        if found is None:
+            return 'no hay un workflow con ese nombre'
+        if self.wf_run is not None and self.wf_run.running:
+            return f'ya corre «{self.wf_run.w.name}»'
+        self.workflow_launch(found)
+        self.ensure_tick()
+        return ''
+
+    def ui_flows(self):
+        """Los workflows guardados y cómo va el que corre, para QML."""
+        run = self.wf_run
+        out = {'list': [{'name': w.name, 'steps': len(w.steps)} for w in self.workflows], 'run': None}
+        if run is not None:
+            out['run'] = {'name': run.w.name, 'status': run.status(), 'running': run.running,
+                          'steps': [{'agent': st.agent, 'state': run.states[i],
+                                     'secs': round(run.seconds(i) or 0)} for i, st in enumerate(run.w.steps)]}
+        return out
+
+    def ui_chat(self, cwd):
+        """La conversación de la sesión a la vista, para QML: lo último que se dijo (recortado) y si trabaja."""
+        c = self.chats.get(self.chat_key('', cwd)) if cwd else None
+        if c is None:
+            return {}
+        return {'busy': c.busy, 'asking': bool(c.asking), 'model': c.model_id,
+                'entries': [{'kind': e.kind, 'text': e.text[-600:]} for e in c.entries[-14:]]}
+
+    def spotify_order(self, action):
+        """Un botón de Spotify, y enseguida lo que suena ahora (sin esperar al siguiente sondeo)."""
+        spotify.control(action)
+        time.sleep(0.4)                 # Spotify tarda un instante en cambiar de canción
+        self.panels.spot.refresh()
+        GLib.idle_add(self.poll_panels)
+
+    def poll_panels(self):
+        """Cada segundo, con alguien escuchando en `elyares-ui.sock`: los datos de los paneles para QML."""
+        if self.ui.clients:
+            shown = self.tab_session()
+            cwd = getattr(shown, 'cwd', '') if shown else ''
+            fresh = {**self.panels.collect(cwd, self.ui_want), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows()}
+            if fresh != self.ui_panels:     # sin cambios no se publica: cada mensaje hace que QML recalcule todo
+                self.ui_panels = fresh
+                self.publish_state(self.view)
+        return GLib.SOURCE_CONTINUE
 
     def refresh(self):
         v = self.model.view(pin=self.pin)
@@ -805,6 +878,25 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             self.toggle_compact()
         elif order == 'pin':
             self.toggle_pinned()
+        elif order == 'panel':           # qué pestaña de QML está a la vista: solo esa se lee
+            self.ui_want = str((msg or {}).get('name', ''))[:20]
+            self.poll_panels()
+        elif order == 'server':
+            why = '' if (msg or {}).get('peer') and 'claude' not in msg['peer'] else 'no se abre desde una sesión de Claude'
+            if not why and not servers.connect(str(msg.get('alias', ''))):
+                why = 'ese servidor no está en ~/.ssh/config'
+            if req:
+                req.reply({'ok': not why, 'why': why})
+        elif order in ('flow_run', 'flow_stop'):
+            why = self.ui_flow_order(order, (msg or {}).get('name', ''), (msg or {}).get('peer'))
+            if req:
+                req.reply({'ok': not why, 'why': why})
+        elif order in ('say', 'say_stop'):   # 'chat' ya abre el panel de GTK
+            why = self.ui_chat_order(order, (msg or {}).get('text', ''), (msg or {}).get('peer'))
+            if req:
+                req.reply({'ok': not why, 'why': why})
+        elif order == 'spotify':
+            threading.Thread(target=self.spotify_order, args=((msg or {}).get('action'),), daemon=True).start()
         elif order == 'theme':
             name = (msg or {}).get('name')
             if name in themes.THEMES:
