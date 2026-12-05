@@ -587,6 +587,35 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             ui.publish(snapshot.build(v, self.ui_rev, time.monotonic(), self.dnd, self.settings['pinned'],
                                       shown.sid if shown else '', self.ui_panels, self.ui_place()))
 
+    def ui_git_order(self, order, msg):
+        """Un botón del panel Git de QML (paso del flujo, mensaje sugerido, pregunta de rama). Commit, push, PR y merge no
+        los puede pedir un proceso lanzado por Claude: quien lo pide es la persona, desde la isla."""
+        peer = msg.get('peer')
+        if not peer or 'claude' in peer:
+            return 'el panel Git no se maneja desde una sesión de Claude'
+        git = self.panels.gitp
+        before = git.chat_seq
+        if order == 'git_step':
+            why = git.step(str(msg.get('text', ''))[:20])
+        elif order == 'git_sug':
+            git.sug_action(str(msg.get('text', ''))[:20])
+            why = ''
+        elif order == 'git_ask':
+            git.answer(str(msg.get('text', ''))[:80], str(msg.get('target', ''))[:80])
+            why = ''
+        elif order == 'git_prompt':
+            git.prompt(str(msg.get('text', ''))[:20])
+            why = ''
+        else:
+            git.refresh()
+            why = ''
+        if git.chat_seq != before and git.data and git.data[0]:       # «Rama nueva…» o «Editar en el chat»: el chat se abre en este repositorio
+            shown = self.tab_session()
+            self.ui_project = (git.data[0], getattr(shown, 'cwd', '') if shown else '')
+            self.ui_agent, self.ui_conv, self.ui_word = '', 0, ''
+        self.poll_soon()
+        return why
+
     def ui_chat_order(self, order, text, peer):
         """Escribir en el chat de la sesión a la vista (o cortarlo) desde el frontend en QML. Devuelve por qué
         no lo hizo, o ''. Como «Permitir», no lo puede pedir un proceso lanzado por Claude: hablaría solo."""
@@ -1119,6 +1148,10 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 req.reply({'ok': not why, 'why': why})
         elif order in ('flow_run', 'flow_stop'):
             why = self.ui_flow_order(order, (msg or {}).get('name', ''), (msg or {}).get('peer'))
+            if req:
+                req.reply({'ok': not why, 'why': why})
+        elif order in ('git_step', 'git_sug', 'git_ask', 'git_prompt', 'git_refresh'):        # el panel Git de QML
+            why = self.ui_git_order(order, msg or {})
             if req:
                 req.reply({'ok': not why, 'why': why})
         elif order in ('say', 'say_stop', 'say_agent', 'say_model', 'say_effort', 'say_plan', 'say_new', 'say_split', 'say_switch', 'say_drop', 'say_word', 'say_project', 'say_attach', 'say_paste', 'say_unattach'):   # 'chat' ya abre el panel de GTK
