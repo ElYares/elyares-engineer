@@ -211,8 +211,26 @@ def elapsed(secs):
     return f'{secs // 3600} h {secs % 3600 // 60:02d} min'
 
 
-def describe_tool(name, ti, root):
-    """Qué está haciendo Claude, en una línea legible."""
+_CD = re.compile(r'''^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+''')
+_LONG_PATH = re.compile(r'''(?<![\w.])(?:~|/)[^\s"']+''')
+BRIEF_PATH = 28
+
+
+def readable_command(cmd):
+    """El comando de verdad de un Bash para la línea de la isla: sin el `cd ruta &&` de delante y con las rutas
+    largas recortadas a su nombre (`…/archivo`). Solo es para mirar: un permiso enseña el comando entero."""
+    lines = [ln.strip() for ln in (cmd or '').splitlines() if ln.strip()]
+    for line in lines:
+        real = _CD.sub('', line).strip()
+        if real and not re.fullmatch(r'cd(\s.*)?', real):      # un `cd` solo en su línea no es lo que se hace
+            return _LONG_PATH.sub(lambda m: '…/' + m[0].rstrip('/').rsplit('/', 1)[-1]
+                                  if len(m[0]) > BRIEF_PATH and '/' in m[0].rstrip('/') else m[0], real)
+    return lines[0] if lines else ''
+
+
+def describe_tool(name, ti, root, exact=False):
+    """Qué está haciendo Claude, en una línea legible. `exact`: el comando tal cual (lo que se enseña al pedir un
+    permiso, para decidir sabiendo qué se va a correr); si no, la descripción que dio Claude o el comando limpio."""
     ti = ti if isinstance(ti, dict) else {}
 
     def rel(p):
@@ -230,7 +248,13 @@ def describe_tool(name, ti, root):
     if name == 'Write':
         return f'Escribiendo {path}'
     if name == 'Bash':
-        cmd = (ti.get('command') or '').strip().splitlines()
+        raw = (ti.get('command') or '').strip()
+        if not exact:
+            said = str(ti.get('description') or '').strip()
+            if said:
+                return f'Ejecutando · {said[:90]}'
+            raw = readable_command(raw)
+        cmd = raw.splitlines()
         return f'Ejecutando {cmd[0]}' if cmd else 'Ejecutando un comando'
     if name in ('Grep', 'Glob'):
         return f'Buscando {ti.get("pattern", "")}'.strip()
@@ -614,7 +638,7 @@ class Model:
             if req is None or req.done:
                 return
             s.ask, s.ask_tool, s.ask_agent = req, msg.get('tool_name', ''), agent
-            s.last_tool = describe_tool(s.ask_tool, msg.get('tool_input'), root)
+            s.last_tool = describe_tool(s.ask_tool, msg.get('tool_input'), root, exact=True)
             s.preview = preview.build(s.ask_tool, msg.get('tool_input'))
             self._step(s, agent, now)
             s.blocked = agent

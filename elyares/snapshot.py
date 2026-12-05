@@ -60,6 +60,22 @@ def group_of(s, now):
     return 'work' if s.state == 'working' else 'rest'
 
 
+def signal_of(s):
+    """Qué color lleva la tarjeta: 'ok' (salió bien), 'err' (falló), 'ask' (pregunta, permiso u opciones) o '' (trabaja:
+    va con el color del personaje)."""
+    if s.ask is not None or s.state == 'permission':
+        return 'ask'
+    if s.state == 'waiting':
+        return 'err' if s.detail.startswith('Se cayó') else 'ask'
+    if s.state == 'done':
+        return 'ok'
+    if s.state == 'alert':
+        if s.reply or s.tone == 'ok':
+            return 'ok'
+        return 'ask' if s.tone == 'info' else '' if s.tone == 'run' else 'err'
+    return ''
+
+
 def steps_of(s, now, keep=12):
     """Lo que hizo la sesión, del más viejo al más nuevo: [{text, ago_s}]. Con el turno acabado queda al menos cómo
     terminó. Los pasos de un subagente van aparte, en su `member`."""
@@ -77,7 +93,7 @@ def session(s, now):
         'context': round(s.context, 1), 'role': lead.role if lead else state.MAIN_ROLE,
         'accent': mascot.accent(lead.role if lead else state.MAIN_ROLE),
         'asking': s.ask is not None, 'ask_tool': s.ask_tool,
-        'alert': s.state == 'alert', 'tone': s.tone, 'tint': s.tint, 'label': s.label,
+        'signal': signal_of(s), 'alert': s.state == 'alert', 'tone': s.tone, 'tint': s.tint, 'label': s.label,
         'since_s': round(now - s.started, 1) if s.started else 0.0,
         'state_s': round(now - s.changed, 1), 'group': group_of(s, now), 'cwd': state.tilde(s.cwd) if s.cwd else '',
         'branch': branch_of(s.cwd) if s.cwd and s.state != 'alert' else '', 'blocked': s.blocked, 'pane': s.pane,
