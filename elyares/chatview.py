@@ -506,7 +506,7 @@ class ChatView:
             return                      # la ventana de la app tiene el teclado de una app normal
         field = self.chat_open or self.boxes_open or self.vl_open
         want = (self.chat_typing or self.box_typing or self.vl_typing
-                or (getattr(self, 'hover', False) and field))
+                or (getattr(self, 'hover', False) and field)) and not self.off   # con QML, la capa de GTK no quita el teclado a la de QML
         if want == getattr(self, 'kb_on', None):
             return
         self.kb_on = want

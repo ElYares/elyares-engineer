@@ -171,6 +171,17 @@ class FrontendDeQml(IslandCase):
         self.isl.off = True                                 # `elyares-ctl hide` sí las esconde
         self.assertTrue(self.isl.ui_place()['off'])
 
+    def test_con_qml_la_capa_de_gtk_no_toma_el_teclado(self):
+        self.isl.windowed, self.isl.chat_open, self.isl.chat_typing = False, True, True
+        self.isl.boxes_open = self.isl.vl_open = self.isl.box_typing = self.isl.vl_typing = False
+        self.isl.win = object()
+        modes = []
+        with mock.patch.object(app.LayerShell, 'set_keyboard_mode', lambda win, mode: modes.append(mode)):
+            self.isl.kb_sync()                              # GTK: el chat pide el teclado
+            self.isl.settings['frontend'] = 'qml'
+            self.isl.kb_sync()                              # QML: la capa escondida lo suelta
+        self.assertEqual(modes, [app.LayerShell.KeyboardMode.ON_DEMAND, app.LayerShell.KeyboardMode.NONE])
+
     def test_hide_sigue_escondiendo_con_gtk(self):
         self.isl.windowed = False
         self.isl.off = True
