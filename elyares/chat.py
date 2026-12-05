@@ -460,7 +460,7 @@ class Chat:
             self.proc.terminate()
 
     def describe(self, name, tool_input):
-        return state.describe_tool(name or '', tool_input, state.project_root(self.cwd))
+        return state.describe_tool(name or '', tool_input, state.project_root(self.cwd), exact=True)
 
     def feed(self, event):
         """Un evento de Claude. True si cambió lo que se ve."""

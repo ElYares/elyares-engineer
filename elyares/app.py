@@ -653,9 +653,10 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         elif order == 'say_plan':
             c.toggle_plan()
         elif order == 'say_attach':         # un archivo soltado en el chat (ruta o `file://`)
-            return self.ui_tray.add_path(str(text))
+            return self.ui_tray.run([lambda raw=raw: self.ui_tray.add_path(raw) for raw in str(text).splitlines() if raw.strip()],
+                                    self.poll_soon)
         elif order == 'say_paste':          # Ctrl+V: si el portapapeles trae imagen o archivos, se adjuntan
-            return self.ui_tray.add_clipboard()
+            return self.ui_tray.run([self.ui_tray.add_clipboard], self.poll_soon)
         elif order == 'say_unattach':
             self.ui_tray.drop(int(text) if str(text).isdigit() else -1)
         elif order == 'say':
@@ -736,7 +737,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         cwd = getattr(shown, 'cwd', '') if shown else ''
         path, was = self.ui_project
         if path and was != cwd:
-            self.ui_project = path = ''
+            self.ui_project, path = ('', ''), ''
         return path or cwd
 
     def ui_suggest(self, c):
@@ -788,6 +789,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         out['accent'] = mascot.accent(role)
         out['sigil'], out['suggest'] = self.ui_suggest(c)
         out['attach'] = self.ui_tray.summary()
+        out['attach_busy'], out['attach_error'] = self.ui_tray.busy, self.ui_tray.error
         out['project'] = state.tilde(cwd) if self.ui_project[0] else ''
         if c is None:
             return out
@@ -808,14 +810,15 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         spotify.control(action)
         time.sleep(0.4)                 # Spotify tarda un instante en cambiar de canción
         self.panels.spot.refresh()
-        GLib.idle_add(self.poll_panels)
+        self.poll_soon()
 
     def ui_place(self):
         """Dónde y cómo va la isla, para que QML la ponga igual (se mueve con `elyares-ctl move`, sigue al monitor
         enfocado y se abre, esconde o compacta con las mismas teclas). `off` es solo el `hide` de Yared: que la isla de
         GTK esté escondida porque manda QML (`self.off`) no debe esconder también la de QML."""
         return {'pos': self.position(), 'y': self.top(), 'monitor': (self.monitor or {}).get('name', ''),
-                'expanded': bool(self.expanded), 'off': bool(self._off), 'compact': bool(self.settings.get('compact'))}
+                'expanded': bool(self.expanded), 'off': bool(self._off), 'compact': bool(self.settings.get('compact')),
+                'tech': bool(self.settings.get('tech_style'))}
 
     def ui_projects(self):
         """La lista de proyectos para la pestaña de QML; solo se arma con esa pestaña a la vista."""
@@ -823,11 +826,36 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             return {}
         return {'projects': panels.projects_data(self.projects, self.project_claude)}
 
+    def ui_theme(self):
+        """El tema de la isla para QML. `omarchy` va sin colores: sigue a `colors.toml` (QML ya lo lee). La lista con las
+        muestras solo se arma con el panel de temas a la vista."""
+        name = themes.current
+        cur = themes.THEMES[name]
+        out = {'name': name, 'light': themes.is_light()}
+        if name != themes.DEFAULT:
+            out.update({'bg': cur['island'], 'fg': cur['ink'], 'accent': cur['accent']})
+        if self.ui_want == 'themes':
+            system = theme.palette()
+            items = []
+            for key, t in themes.THEMES.items():
+                follow = key == themes.DEFAULT and system
+                items.append({'key': key, 'label': t['label'],
+                              'bg': system.get('background', t['island']) if follow else t['island'],
+                              'fg': system.get('foreground', t['ink']) if follow else t['ink'],
+                              'accent': system.get('accent', t['accent']) if follow else t['accent']})
+            out['items'] = items
+        return out
+
+    def poll_soon(self):
+        """Publicar los paneles en cuanto se pueda, una sola vez (`poll_panels` devuelve CONTINUE: en un idle se repetiría)."""
+        GLib.idle_add(lambda: self.poll_panels() and GLib.SOURCE_REMOVE)
+
     def poll_panels(self):
         """Cada segundo, con alguien escuchando en `elyares-ui.sock`: los datos de los paneles para QML."""
         if self.ui.clients:
             cwd = self.ui_cwd()
-            fresh = {**self.panels.collect(cwd, self.ui_want), **self.ui_projects(), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows(), 'sprites': self.ui_sprites}
+            fresh = {**self.panels.collect(cwd, self.ui_want), **self.ui_projects(), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows(), 'sprites': self.ui_sprites,
+                     'theme': self.ui_theme()}
             place = self.ui_place()
             if fresh != self.ui_panels or place != self.ui_last_place:     # sin cambios no se publica: cada mensaje hace que QML recalcule todo
                 self.ui_panels, self.ui_last_place = fresh, place
@@ -1064,6 +1092,11 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 return GLib.SOURCE_REMOVE
             self.off = not self.off
             self.collapse()
+        elif order == 'tech':            # «Modo técnico»: esquinas rectas, bordes de 1 px, letra monoespaciada y chat con borde fino
+            self.window_setting('tech_style')
+            if bool(self.settings['chat_tech']) != bool(self.settings['tech_style']):
+                self.window_setting('chat_tech')         # una sola opción para las dos de la v2
+            self.poll_soon()
         elif order == 'compact':
             self.toggle_compact()
         elif order == 'pin':
@@ -1101,6 +1134,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             else:
                 self.load_theme()
                 self.ensure_tick()
+            self.poll_soon()                # a QML le llegan los colores nuevos sin esperar al sondeo
         elif order == 'glass':
             self.settings['glass'] = not self.settings['glass']
             settings.save(self.settings)

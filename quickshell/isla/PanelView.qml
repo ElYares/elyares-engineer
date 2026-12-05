@@ -4,15 +4,22 @@ import QtQuick
 
 Item {
     id: root
+    property bool tech: false                 // «Modo técnico»: esquinas rectas, bordes de 1 px y letra monoespaciada
+    readonly property string fam: tech ? "JetBrainsMono Nerd Font" : ""
+    function sq(r) { return tech ? 0 : r }
     property string which: "pomodoro"       // pomodoro | spotify | usage | git
     property var info: ({})                 // snap.panels
     property color fg: "#c2c7cf"
     property color accent: "#cbb693"
+    property color ok: "#35d07f"            // los colores de aviso: los pasa la isla (más oscuros sobre un fondo claro)
+    property color err: "#ff4d5e"
+    property color warn: "#ffd23f"
+    property color hot: "#ff9f43"
     signal spotifyAction(string action)
     signal serverOpen(string alias)
 
     function mmss(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2) }
-    function barColor(pct) { return pct >= 90 ? "#ff4d5e" : pct >= 70 ? "#ff9f43" : pct >= 50 ? "#ffd23f" : "#35d07f" }
+    function barColor(pct) { return pct >= 90 ? root.err : pct >= 70 ? root.hot : pct >= 50 ? root.warn : root.ok }
 
     component Bar: Rectangle {
         property real value: 0               // 0..1
@@ -20,7 +27,7 @@ Item {
         height: 6; radius: 3; color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
         Rectangle { width: parent.width * Math.max(0, Math.min(1, parent.value)); height: parent.height; radius: 3; color: parent.tone }
     }
-    component Label: Text { color: root.fg; font.pixelSize: 13; elide: Text.ElideRight }
+    component Label: Text { font.family: root.fam; color: root.fg; font.pixelSize: 13; elide: Text.ElideRight }
     component Empty: Label { property bool shown: false; visible: shown; opacity: 0.6 }
 
     // ── Pomodoro ──────────────────────────────────────────────────────────
@@ -33,7 +40,7 @@ Item {
             visible: !!parent.st; width: parent.width; spacing: 6
             Row {
                 spacing: 12
-                Text { text: parent.parent.parent.st ? parent.parent.parent.st.clock : ""; color: root.fg; font.pixelSize: 30; font.bold: true }
+                Text { font.family: root.fam; text: parent.parent.parent.st ? parent.parent.parent.st.clock : ""; color: root.fg; font.pixelSize: 30; font.bold: true }
                 Label { anchors.verticalCenter: parent.verticalCenter; width: 380
                         text: parent.parent.parent.st ? parent.parent.parent.st.text + (parent.parent.parent.st.task ? "  ·  " + parent.parent.parent.st.task : "") : "" }
             }
@@ -64,8 +71,8 @@ Item {
                 Repeater {
                     model: [{ a: "prev", t: "⏮" }, { a: "play", t: "⏯" }, { a: "next", t: "⏭" }]
                     delegate: Rectangle {
-                        width: 44; height: 28; radius: 14; color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
-                        Text { anchors.centerIn: parent; text: modelData.t; color: root.fg; font.pixelSize: 15 }
+                        width: 44; height: 28; radius: root.sq(14); color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
+                        Text { font.family: root.fam; anchors.centerIn: parent; text: modelData.t; color: root.fg; font.pixelSize: 15 }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.spotifyAction(modelData.a) }
                     }
                 }
@@ -110,7 +117,7 @@ Item {
                 delegate: Label {
                     width: root.width; font.pixelSize: 12
                     opacity: modelData.state === "na" || modelData.state === "wait" ? 0.45 : 1
-                    color: modelData.state === "done" ? "#35d07f" : root.fg
+                    color: modelData.state === "done" ? root.ok : root.fg
                     text: (modelData.state === "done" ? "✓ " : modelData.state === "todo" ? "○ " : "· ") + modelData.label + (modelData.note ? "  —  " + modelData.note : "")
                 }
             }
@@ -147,8 +154,8 @@ Item {
             Repeater {
                 model: parent.parent.sv
                 delegate: Rectangle {
-                    width: alias.width + 24; height: 28; radius: 14; color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
-                    Text { id: alias; anchors.centerIn: parent; text: modelData; color: root.fg; font.pixelSize: 13 }
+                    width: alias.width + 24; height: 28; radius: root.sq(14); color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
+                    Text { font.family: root.fam; id: alias; anchors.centerIn: parent; text: modelData; color: root.fg; font.pixelSize: 13 }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.serverOpen(modelData) }
                 }
             }

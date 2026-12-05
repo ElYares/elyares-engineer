@@ -73,3 +73,45 @@ class Publicador(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CarpetaDelChatEnQml(unittest.TestCase):
+    def test_soltar_la_carpeta_elegida_no_rompe_el_sondeo(self):
+        """Al cambiar de sesión, `ui_cwd` soltaba «#proyecto» dejando `ui_project` en '' y el siguiente desempaquetado
+        fallaba para siempre: el sondeo de paneles moría y el chat de QML dejaba de actualizarse."""
+        from types import SimpleNamespace
+        from unittest import mock
+        try:
+            from elyares.app import Island
+        except Exception:                       # sin gi no hay isla que probar
+            self.skipTest('sin gi')
+        isla = SimpleNamespace(ui_project=('/otra', '/de/antes'), tab_session=lambda: SimpleNamespace(cwd='/ahora'))
+        self.assertEqual(Island.ui_cwd(isla), '/ahora')
+        self.assertEqual(isla.ui_project, ('', ''))
+        self.assertEqual(Island.ui_cwd(isla), '/ahora')         # y sigue funcionando la vez siguiente
+
+
+class TemaParaQml(unittest.TestCase):
+    def isla(self, want, current):
+        from types import SimpleNamespace
+        try:
+            from elyares import themes
+            from elyares.app import Island
+        except Exception:
+            self.skipTest('sin gi')
+        themes.use(current)
+        self.addCleanup(themes.use, themes.DEFAULT)
+        return Island.ui_theme(SimpleNamespace(ui_want=want)), themes
+
+    def test_omarchy_va_sin_colores_porque_sigue_al_sistema(self):
+        out, themes = self.isla('', 'omarchy')
+        self.assertEqual(out['name'], 'omarchy')
+        self.assertNotIn('bg', out)
+        self.assertNotIn('items', out)             # la lista solo se arma con el panel a la vista
+
+    def test_otro_tema_trae_sus_colores_y_la_lista_sus_trece(self):
+        out, themes = self.isla('themes', 'moonfly')
+        self.assertEqual((out['bg'], out['fg'], out['accent']),
+                         (themes.THEMES['moonfly']['island'], themes.THEMES['moonfly']['ink'], themes.THEMES['moonfly']['accent']))
+        self.assertEqual([i['key'] for i in out['items']], list(themes.THEMES))
+        self.assertTrue(all(i['bg'].startswith('#') and i['fg'].startswith('#') for i in out['items']))

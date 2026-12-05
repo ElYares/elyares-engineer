@@ -867,6 +867,26 @@ class Texto(unittest.TestCase):
         self.assertEqual(d('mcp__docs__read', {}, ''), 'Usando docs')
         self.assertEqual(d('Bash', None, ''), 'Ejecutando un comando')
 
+    def test_el_bash_de_la_isla_dice_lo_que_hace_y_no_el_cd(self):
+        d = state.describe_tool
+        # con descripción de Claude, esa
+        self.assertEqual(d('Bash', {'command': 'ls', 'description': 'Listar archivos del vault'}, ''),
+                         'Ejecutando · Listar archivos del vault')
+        # sin ella: el comando de verdad, sin el `cd ruta &&` y con la ruta larga recortada
+        cmd = 'cd "/home/elyares/develop/docs/obsidean-vault-personal/10 Projects" && make test'
+        self.assertEqual(d('Bash', {'command': cmd}, ''), 'Ejecutando make test')
+        self.assertEqual(d('Bash', {'command': "cd /a/b && cd c; git status\nls"}, ''), 'Ejecutando git status')
+        self.assertEqual(d('Bash', {'command': 'cat /home/elyares/develop/personal/elyares-engineer/elyares/state.py'}, ''),
+                         'Ejecutando cat …/state.py')
+        self.assertEqual(d('Bash', {'command': 'cat /etc/hosts'}, ''), 'Ejecutando cat /etc/hosts')
+        self.assertEqual(d('Bash', {'command': 'cd /solo/esto'}, ''), 'Ejecutando cd /solo/esto')
+        self.assertEqual(d('Bash', {'command': 'cd /a\nmake test'}, ''), 'Ejecutando make test')
+
+    def test_un_permiso_enseña_el_comando_entero_no_la_descripcion(self):
+        cmd = 'cd /home/elyares/develop/personal && rm -rf build'
+        self.assertEqual(state.describe_tool('Bash', {'command': cmd, 'description': 'Limpiar'}, '', exact=True),
+                         f'Ejecutando {cmd}')
+
 
 if __name__ == '__main__':
     unittest.main()

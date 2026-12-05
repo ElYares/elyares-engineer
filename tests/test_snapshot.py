@@ -52,6 +52,20 @@ class Instantanea(unittest.TestCase):
         self.assertTrue(snap['sessions'][0]['asking'])
         self.assertEqual(snap['sessions'][0]['ask_tool'], 'Bash')
 
+    def test_la_tarjeta_lleva_el_color_de_lo_que_paso(self):
+        self.send('start')
+        self.assertEqual(self.build()['sessions'][0]['signal'], '')              # trabajando: el color del personaje
+        self.send('stop')
+        self.assertEqual(self.build()['sessions'][0]['signal'], 'ok')            # terminó
+        self.send('idle')
+        self.assertEqual(self.build()['sessions'][0]['signal'], 'ask')           # espera tu respuesta
+        self.send('failure', error_type='rate_limit')
+        self.assertEqual(self.build()['sessions'][0]['signal'], 'err')           # se cayó
+        self.m.handle({'event': 'ask', 'session_id': 'b', 'cwd': CWD, 'tool_name': 'Bash',
+                       'tool_input': {'command': 'rm x'}}, mock.Mock(done=False), now=T)
+        by = {x['sid']: x['signal'] for x in self.build()['sessions']}
+        self.assertEqual(by['b'], 'ask')                                         # un permiso
+
     def test_el_contrato_trae_las_claves_que_qml_lee(self):
         """QML lee estas claves por nombre: quitar o renombrar una rompe la isla sin avisar."""
         self.send('start')

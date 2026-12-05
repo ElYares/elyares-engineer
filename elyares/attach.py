@@ -5,9 +5,10 @@ Claude su ruta y él lo lee. La bandeja guarda lo adjuntado hasta que se manda o
 """
 import os
 import subprocess
+import threading
 from urllib.parse import unquote, urlparse
 
-MAX_ITEMS = 5
+MAX_ITEMS = 8
 MAX_BYTES = 12_000_000
 IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
 
@@ -38,6 +39,26 @@ def uri_path(text):
 class Tray:
     def __init__(self):
         self.items = []             # {'name', 'image': bool, 'png': bytes | None, 'path': str}
+        self.busy = 0               # cuántos adjuntos se están leyendo ahora (QML lo enseña como «Adjuntando…»)
+        self.error = ''             # por qué falló el último, hasta que se adjunta otro bien o se quita algo
+
+    def run(self, jobs, done):
+        """Hace los `jobs` (cada uno devuelve '' o por qué no) en un hilo, para no frenar la isla mientras se
+        decodifican las imágenes, y avisa con `done()`. Devuelve al momento."""
+        self.busy += len(jobs)
+        self.error = ''
+
+        def work():
+            for job in jobs:
+                try:
+                    why = job()
+                except Exception:       # noqa: BLE001  (un adjunto roto no debe dejar «Adjuntando…» para siempre)
+                    why = 'no se pudo adjuntar'
+                self.busy -= 1
+                self.error = self.error or why or ''
+                done()
+        threading.Thread(target=work, daemon=True, name='attach').start()
+        return ''
 
     def add_path(self, raw):
         """Adjunta un archivo por su ruta. Devuelve por qué no, o ''."""
@@ -83,6 +104,7 @@ class Tray:
         return ''
 
     def drop(self, i):
+        self.error = ''
         if 0 <= i < len(self.items):
             del self.items[i]
 
