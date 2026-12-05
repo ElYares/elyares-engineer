@@ -3,25 +3,10 @@
 Reúne los mismos vigilantes que usa la isla de GTK; ninguno corre si nadie escucha (`Panels.poll` lo
 llama la app solo con un cliente conectado). Cada lectura se hace en un hilo: el dibujo nunca espera.
 """
-import threading
-import time
 
-from . import containers, gitflow, pomodoro, servers, spotify, usage
+from . import containers, gitflow, gitflowpanel, pomodoro, servers, spotify, usage
 
-GIT_EVERY = 30.0
 TASKS_SHOWN = 6
-
-
-def git_data(root):
-    """La cadena de ramas y los pasos del flujo de `root`, como dicts ({} sin repositorio)."""
-    root = gitflow.toplevel(root) if root else ''
-    if not root:
-        return {}
-    flow = gitflow.resolve(root)
-    steps = gitflow.status(root, flow)
-    return {'branch': flow.branch or '', 'parent': flow.parent or '', 'grand': flow.grand or '',
-            'steps': [{'key': s.key, 'label': s.label, 'state': s.state, 'note': s.note, 'go': s.go}
-                      for s in steps]}
 
 
 def usage_data(data):
@@ -66,25 +51,14 @@ class Panels:
     def __init__(self):
         self.pomo, self.spot, self.use = pomodoro.Watcher(), spotify.Watcher(), usage.Watcher()
         self.cont = containers.Watcher()
-        self.git, self.git_root, self.git_at, self.git_busy = {}, '', 0.0, False
+        self.gitp = gitflowpanel.GitFlowPanel()
         self.last = {}
-
-    def _git_fetch(self, root):
-        try:
-            self.git, self.git_root = git_data(root), root
-        except Exception:
-            self.git, self.git_root = {}, root
-        finally:
-            self.git_busy = False
 
     def collect(self, root='', want=''):
         """Lo último que se supo de cada panel. Solo el de `want` se vuelve a leer; de los demás queda lo que había."""
         if want == 'git':
-            now = time.monotonic()
-            if not self.git_busy and (root != self.git_root or now - self.git_at >= GIT_EVERY):
-                self.git_busy, self.git_at = True, now
-                threading.Thread(target=self._git_fetch, args=(root,), daemon=True).start()
-            self.last['git'] = self.git
+            self.gitp.ensure(root)
+            self.last['git'] = self.gitp.view()
         elif want == 'pomodoro':
             status, tasks = self.pomo.read()
             self.last['pomodoro'] = {'status': status, 'tasks': [

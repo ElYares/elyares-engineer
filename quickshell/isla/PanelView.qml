@@ -103,27 +103,6 @@ Item {
         }
     }
 
-    // ── Flujo de git ──────────────────────────────────────────────────────
-    Item {
-        anchors.fill: parent; visible: root.which === "git"
-        readonly property var gt: root.info.git
-        Empty { shown: !parent.gt || !parent.gt.branch; text: "esta sesión no está en un repositorio" }
-        Column {
-            visible: !!parent.gt && !!parent.gt.branch; width: parent.width; spacing: 4
-            Label { width: root.width; font.bold: true
-                    text: parent.parent.gt ? [parent.parent.gt.grand, parent.parent.gt.parent, parent.parent.gt.branch].filter(x => x).join("  ←  ") : "" }
-            Repeater {
-                model: parent.parent.gt && parent.parent.gt.steps ? parent.parent.gt.steps : []
-                delegate: Label {
-                    width: root.width; font.pixelSize: 12
-                    opacity: modelData.state === "na" || modelData.state === "wait" ? 0.45 : 1
-                    color: modelData.state === "done" ? root.ok : root.fg
-                    text: (modelData.state === "done" ? "✓ " : modelData.state === "todo" ? "○ " : "· ") + modelData.label + (modelData.note ? "  —  " + modelData.note : "")
-                }
-            }
-        }
-    }
-
     // ── Contenedores ──────────────────────────────────────────────────────
     Item {
         anchors.fill: parent; visible: root.which === "containers"

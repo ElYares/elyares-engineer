@@ -130,7 +130,7 @@ PanelWindow {
     Timer { id: reopen; interval: 30; onTriggered: cmd.connected = true }
     // `extra`: campos de la orden además de `control` (por ejemplo `{ action: "next" }` para Spotify)
     function moreName() {                                // el nombre del panel de «Más» a la vista, para la pestaña
-        var names = { projects: "Proyectos", git: "Git", usage: "Consumo", spotify: "Spotify", containers: "Docker", servers: "SSH", themes: "Temas" }
+        var names = { projects: "Proyectos", pomodoro: "Pomodoro", usage: "Consumo", spotify: "Spotify", containers: "Docker", servers: "SSH", themes: "Temas" }
         return names[win.panel] ? names[win.panel] + " ›" : ""
     }
     function send(order, step, extra) {
@@ -173,6 +173,11 @@ PanelWindow {
     property bool open: false
     onOpenChanged: win.send("panel", 0, { name: open ? panel : "" })       // el daemon solo lee el panel que se ve
     onPanelChanged: if (open) win.send("panel", 0, { name: panel })
+    // «Rama nueva…» y «Editar en el chat» del panel Git: el daemon pide abrir el chat con un texto ya escrito.
+    readonly property var gitChat: snap.panels && snap.panels.git && snap.panels.git.chat ? snap.panels.git.chat : null
+    property int gitChatSeen: -1
+    onGitChatChanged: if (gitChat && gitChat.seq !== gitChatSeen) { gitChatSeen = gitChat.seq; win.panel = "chat"; prefillT.restart() }
+    Timer { id: prefillT; interval: 200; onTriggered: if (win.gitChat) chatView.prefill(win.gitChat.text) }
     property bool showRest: false                     // «En reposo» entero, o solo las 3 últimas
     // Las sesiones agrupadas por proyecto, en el orden de urgencia en que el daemon las manda: la primera de cada
     // proyecto es la que lo representa (`lead`) y de ella salen su color, su estado y su línea.
@@ -201,7 +206,7 @@ PanelWindow {
         anchors.horizontalCenterOffset: 0
         width: win.shown ? (win.shown && win.panel === "chat" ? 600 : 560) : win.place.compact ? 190 : 260
         opacity: win.dragging ? 0.35 : 1
-        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : win.panel === "projects" ? 460 : win.panel === "themes" ? 400 : panel !== "sesiones" ? 232 : Math.min(460, 78 + 12 + Math.max(40, rows.height)) : 40
+        height: win.asking ? 118 : win.shown ? win.panel === "chat" ? 620 : win.panel === "projects" ? 460 : win.panel === "themes" ? 400 : win.panel === "git" ? 420 : panel !== "sesiones" ? 232 : Math.min(460, 78 + 12 + Math.max(40, rows.height)) : 40
         radius: win.sq(26)
         color: Qt.rgba(win.bg.r, win.bg.g, win.bg.b, win.light ? 0.93 : 0.5)   // un tema claro no puede ser vidrio: el texto oscuro no se lee
         border.width: win.view.ask ? 2 : 1
@@ -416,9 +421,9 @@ PanelWindow {
             x: 16; y: 46; spacing: 4
             visible: win.shown && !win.asking
             Repeater {
-                model: [{ k: "sesiones", t: "Sesiones" }, { k: "chat", t: "Chat" }, { k: "pomodoro", t: "Pomodoro" }, { k: "more", t: "Más ›" }]
+                model: [{ k: "sesiones", t: "Sesiones" }, { k: "chat", t: "Chat" }, { k: "git", t: "Git" }, { k: "more", t: "Más ›" }]
                 delegate: Rectangle {
-                    readonly property bool on: win.panel === modelData.k || (modelData.k === "more" && ["sesiones", "chat", "pomodoro"].indexOf(win.panel) < 0)
+                    readonly property bool on: win.panel === modelData.k || (modelData.k === "more" && ["sesiones", "chat", "git"].indexOf(win.panel) < 0)
                     width: tabLabel.width + 14; height: 24; radius: win.sq(12)
                     color: on ? win.accent : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.08)
                     border.width: win.tech ? 1 : 0; border.color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.22)
@@ -431,7 +436,7 @@ PanelWindow {
         PanelView {
             tech: win.tech
             x: 16; y: 84; width: pill.width - 32; height: 140
-            visible: win.shown && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "projects" && win.panel !== "more" && win.panel !== "themes"
+            visible: win.shown && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "projects" && win.panel !== "more" && win.panel !== "themes" && win.panel !== "git"
             which: win.panel; info: snap.panels ? snap.panels : ({}); fg: win.fg; accent: win.accent
             ok: win.cOk; err: win.cErr; warn: win.cWarn; hot: win.cHot
             onSpotifyAction: action => win.send("spotify", 0, { action: action })
@@ -443,6 +448,14 @@ PanelWindow {
             visible: win.shown && !win.asking && win.panel === "more"
             fg: win.fg; accent: win.accent
             onPick: key => win.panel = key
+        }
+        GitView {
+            tech: win.tech
+            x: 16; y: 84; width: pill.width - 32; height: pill.height - 100
+            visible: win.shown && !win.asking && win.panel === "git"
+            git: snap.panels && snap.panels.git ? snap.panels.git : ({})
+            fg: win.fg; accent: win.accent; ok: win.cOk; err: win.cErr; warn: win.cWarn; hot: win.cHot
+            onOrder: (name, text, target) => win.send(name, 0, { text: text, target: target })
         }
         ThemesView {
             tech: win.tech
