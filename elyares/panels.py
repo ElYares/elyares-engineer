@@ -4,7 +4,7 @@ Reúne los mismos vigilantes que usa la isla de GTK; ninguno corre si nadie escu
 llama la app solo con un cliente conectado). Cada lectura se hace en un hilo: el dibujo nunca espera.
 """
 
-from . import containers, gitflow, gitpanel, pomodoro, servers, spotify, usage
+from . import containers, gitflow, gitflowpanel, pomodoro, servers, spotify, usage
 
 TASKS_SHOWN = 6
 
@@ -51,7 +51,7 @@ class Panels:
     def __init__(self):
         self.pomo, self.spot, self.use = pomodoro.Watcher(), spotify.Watcher(), usage.Watcher()
         self.cont = containers.Watcher()
-        self.gitp = gitpanel.GitPanel()
+        self.gitp = gitflowpanel.GitFlowPanel()
         self.last = {}
 
     def collect(self, root='', want=''):
