@@ -118,6 +118,7 @@ Item {
         while (b < t.length && !/\s/.test(t[b])) b++
         return [t[a], t.slice(a, cur), a, b]
     }
+    function prefill(text) { edit.text = text; edit.cursorPosition = text.length; edit.forceActiveFocus() }   // lo que pide el panel Git (rama nueva, editar el commit)
     function wordNow() { const k = token(); return k ? k[1] : "" }
     function syncWord() {
         const w = wordNow()

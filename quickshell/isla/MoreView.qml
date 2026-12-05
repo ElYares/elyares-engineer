@@ -12,7 +12,7 @@ Item {
 
     readonly property var options: [
         { k: "projects", t: "Proyectos", n: "Empieza un chat en uno" },
-        { k: "git", t: "Git", n: "Ramas y pasos del flujo" }, { k: "usage", t: "Consumo", n: "Tu plan de Claude" },
+        { k: "pomodoro", t: "Pomodoro", n: "La taza y tus tareas" }, { k: "usage", t: "Consumo", n: "Tu plan de Claude" },
         { k: "spotify", t: "Spotify", n: "Qué suena" }, { k: "containers", t: "Docker", n: "Lo que corre en DevHerd" },
         { k: "servers", t: "SSH", n: "Servidores de ~/.ssh/config" }, { k: "themes", t: "Temas", n: "Colores de la isla" }]
 
