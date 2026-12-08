@@ -30,5 +30,33 @@ class Paneles(unittest.TestCase):
         json.dumps(out)
 
 
+class Docker(unittest.TestCase):
+    DATA = {'totals': {}, 'projects': [{'name': 'a', 'path': '/p/a', 'running': 0, 'total': 0, 'cpu': 0.0, 'mem': 0.0},
+                                       {'name': 'b', 'path': '', 'running': 1, 'total': 1, 'cpu': 1.0, 'mem': 1.0}]}
+
+    def test_sin_contenedores_tambien_sale_con_su_carpeta(self):
+        out = panels.containers_data(self.DATA, {'/p/a': ('up', 'Pulling')})
+        self.assertEqual([p['path'] for p in out['projects']], ['/p/a'])
+        self.assertEqual((out['projects'][0]['busy'], out['projects'][0]['note']), ('up', 'Pulling'))
+
+    def test_box_act_rechaza_lo_desconocido(self):
+        pan = panels.Panels()
+        pan.cont.data = self.DATA
+        self.assertTrue(pan.box_act('up', '/otra'))
+        self.assertTrue(pan.box_act('rm', '/p/a'))
+
+    def test_box_act_corre_up_en_su_carpeta(self):
+        pan = panels.Panels()
+        pan.cont.data = self.DATA
+        with mock.patch.object(panels.containers, 'act', return_value=(True, '')) as act:
+            self.assertEqual(pan.box_act('stop-project', '/p/a'), '')
+            for _ in range(50):
+                if not pan.busy:
+                    break
+                panels.time.sleep(0.02)
+        act.assert_called_once()
+        self.assertEqual(act.call_args[0][:2], ('stop-project', '/p/a'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -17,6 +17,7 @@ Item {
     property color hot: "#ff9f43"
     signal spotifyAction(string action)
     signal serverOpen(string alias)
+    signal boxOrder(string name, string path)
 
     function mmss(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2) }
     function barColor(pct) { return pct >= 90 ? root.err : pct >= 70 ? root.hot : pct >= 50 ? root.warn : root.ok }
@@ -105,19 +106,40 @@ Item {
 
     // ── Contenedores ──────────────────────────────────────────────────────
     Item {
+        id: cont
         anchors.fill: parent; visible: root.which === "containers"
         readonly property var ct: root.info.containers
         Empty { shown: !parent.ct; text: "docker no responde" }
-        Column {
-            visible: !!parent.ct; width: parent.width; spacing: 4
-            Label { width: root.width; font.bold: true
-                    text: parent.parent.ct ? parent.parent.ct.totals.up + " de " + parent.parent.ct.totals.total + " arriba  ·  CPU " + Math.round(parent.parent.ct.totals.cpu) + " %" : "" }
-            Repeater {
-                model: parent.parent.ct ? parent.parent.ct.projects : []
-                delegate: Label {
-                    width: root.width; font.pixelSize: 12; opacity: modelData.running ? 1 : 0.5
-                    color: modelData.running ? root.fg : root.fg
-                    text: (modelData.running ? "● " : "○ ") + modelData.name + "  —  " + modelData.running + "/" + modelData.total + (modelData.running ? "  ·  " + modelData.mem : "")
+        Label { visible: !!parent.ct; width: root.width; font.bold: true
+                text: parent.ct ? parent.ct.totals.up + " de " + parent.ct.totals.total + " arriba  ·  CPU " + Math.round(parent.ct.totals.cpu) + " %" : "" }
+        Flickable {
+            visible: !!parent.ct; y: 22; width: parent.width; height: parent.height - 22
+            contentHeight: boxes.height; clip: true; boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: boxes; width: parent.width; spacing: 4
+                Repeater {
+                    model: cont.ct ? cont.ct.projects : []
+                    delegate: Item {
+                        width: boxes.width; height: 26
+                        readonly property bool up: modelData.running > 0
+                        readonly property bool busy: !!modelData.busy
+                        Text { font.family: root.fam; id: dot; text: parent.up ? "●" : "○"; color: parent.up ? root.ok : root.fg
+                               opacity: parent.up ? 1 : 0.5; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                        Label { x: 16; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 16 - act.width - 8
+                                font.pixelSize: 12; opacity: parent.up || parent.busy ? 1 : 0.5
+                                text: modelData.name + "  —  " + (parent.busy ? (modelData.note || (modelData.busy === "up" ? "Levantando…" : "Tumbando…"))
+                                                  : parent.up ? "Arriba " + modelData.running + "/" + modelData.total + "  ·  " + modelData.mem : "Apagado") }
+                        Rectangle {
+                            id: act; anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            width: 74; height: 22; radius: root.sq(11); opacity: parent.busy ? 0.4 : 1
+                            color: parent.up ? Qt.rgba(root.hot.r, root.hot.g, root.hot.b, 0.22) : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
+                            border.width: root.tech ? 1 : 0; border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.22)
+                            Text { anchors.centerIn: parent; font.family: root.fam; font.pixelSize: 11; color: root.fg
+                                   text: parent.parent.busy ? "…" : parent.parent.up ? "Tumbar" : "Levantar" }
+                            MouseArea { anchors.fill: parent; enabled: !parent.parent.busy; cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.boxOrder(parent.parent.up ? "box_stop" : "box_up", modelData.path) }
+                        }
+                    }
                 }
             }
         }

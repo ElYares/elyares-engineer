@@ -1155,6 +1155,13 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
                 why = 'ese servidor no está en ~/.ssh/config'
             if req:
                 req.reply({'ok': not why, 'why': why})
+        elif order in ('box_up', 'box_stop'):       # Docker de QML: levantar o tumbar (sin borrar) un proyecto de DevHerd
+            peer = (msg or {}).get('peer')
+            why = 'no se maneja desde una sesión de Claude' if not peer or 'claude' in peer else \
+                self.panels.box_act('up' if order == 'box_up' else 'stop-project', str(msg.get('target', ''))[:300])
+            self.poll_soon()
+            if req:
+                req.reply({'ok': not why, 'why': why})
         elif order in ('flow_run', 'flow_stop'):
             why = self.ui_flow_order(order, (msg or {}).get('name', ''), (msg or {}).get('peer'))
             if req:

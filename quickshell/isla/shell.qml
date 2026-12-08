@@ -435,12 +435,13 @@ PanelWindow {
         }
         PanelView {
             tech: win.tech
-            x: 16; y: 84; width: pill.width - 32; height: 140
+            x: 16; y: 84; width: pill.width - 32; height: win.panel === "containers" ? pill.height - 100 : 140
             visible: win.shown && !win.asking && win.panel !== "sesiones" && win.panel !== "chat" && win.panel !== "projects" && win.panel !== "more" && win.panel !== "themes" && win.panel !== "git"
             which: win.panel; info: snap.panels ? snap.panels : ({}); fg: win.fg; accent: win.accent
             ok: win.cOk; err: win.cErr; warn: win.cWarn; hot: win.cHot
             onSpotifyAction: action => win.send("spotify", 0, { action: action })
             onServerOpen: alias => win.send("server", 0, { alias: alias })
+            onBoxOrder: (name, path) => win.send(name, 0, { target: path })
         }
         MoreView {
             tech: win.tech
