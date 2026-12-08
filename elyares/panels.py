@@ -4,6 +4,9 @@ Reúne los mismos vigilantes que usa la isla de GTK; ninguno corre si nadie escu
 llama la app solo con un cliente conectado). Cada lectura se hace en un hilo: el dibujo nunca espera.
 """
 
+import threading
+import time
+
 from . import containers, gitflow, gitflowpanel, pomodoro, servers, spotify, usage
 
 TASKS_SHOWN = 6
@@ -21,14 +24,17 @@ def usage_data(data):
     return out
 
 
-def containers_data(data):
-    """`containers.snapshot` a lo que QML dibuja: los proyectos con algo arriba y los totales (None sin docker)."""
+def containers_data(data, busy=None):
+    """`containers.snapshot` a lo que QML dibuja: todos los proyectos de DevHerd (con `path` para levantarlos o
+    tumbarlos) y los totales (None sin docker). `busy`: {carpeta: (orden, última línea)} de lo que está corriendo."""
     if not data:
         return None
+    busy = busy or {}
     return {'totals': data['totals'],
-            'projects': [{'name': p['name'], 'running': p['running'], 'total': p['total'],
-                          'cpu': round(p['cpu'], 1), 'mem': containers.fmt_bytes(p['mem'])}
-                         for p in data['projects'] if p['total']][:8]}
+            'projects': [{'name': p['name'], 'path': p['path'], 'running': p['running'], 'total': p['total'],
+                          'cpu': round(p['cpu'], 1), 'mem': containers.fmt_bytes(p['mem']),
+                          'busy': busy.get(p['path'], ('', ''))[0], 'note': busy.get(p['path'], ('', ''))[1]}
+                         for p in data['projects'] if p['path']]}
 
 
 def projects_data(found, claude_of):
@@ -53,6 +59,31 @@ class Panels:
         self.cont = containers.Watcher()
         self.gitp = gitflowpanel.GitFlowPanel()
         self.last = {}
+        self.busy = {}                  # carpeta → (orden, última línea de `devherd`) mientras corre
+
+    def box_act(self, order, path):
+        """«Levantar» (`devherd up`) o «Tumbar» (`devherd stop`: para, no borra) un proyecto, en un hilo. → por qué no, o ''."""
+        known = {p['path'] for p in (self.cont.data or {}).get('projects', []) if p['path']}
+        if order not in ('up', 'stop-project') or path not in known:
+            return 'ese proyecto no está en DevHerd'
+        if path in self.busy:
+            return 'ya hay una orden corriendo en ese proyecto'
+        self.busy[path] = (order, '')
+
+        def note(line):
+            self.busy[path] = (order, line[:80])
+
+        def go():
+            try:
+                ok, said = containers.act(order, path, note)
+                self.busy[path] = (order, '' if ok else 'Falló: ' + (said.splitlines() or [''])[-1][:80])
+                if not ok:
+                    time.sleep(8)                   # el fallo se queda a la vista un rato
+            finally:
+                self.busy.pop(path, None)
+                self.cont.refresh()
+        threading.Thread(target=go, daemon=True).start()
+        return ''
 
     def collect(self, root='', want=''):
         """Lo último que se supo de cada panel. Solo el de `want` se vuelve a leer; de los demás queda lo que había."""
@@ -68,7 +99,7 @@ class Panels:
         elif want == 'usage':
             self.last['usage'] = usage_data(self.use.read())
         elif want == 'containers':
-            self.last['containers'] = containers_data(self.cont.read())
+            self.last['containers'] = containers_data(self.cont.read(), dict(self.busy))
         elif want == 'servers':
             self.last['servers'] = servers.hosts()[:servers.MAX]
         return dict(self.last)

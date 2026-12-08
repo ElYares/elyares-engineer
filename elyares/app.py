@@ -443,6 +443,7 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         threading.Thread(target=self.ui_sprites_job, daemon=True).start()
         self.ui_tray = attach.Tray()    # imágenes y documentos adjuntos al chat de QML (pegados o soltados)
         self.ui_word = ''               # la palabra con «/», «@» o «#» que se escribe en el chat de QML
+        self.ui_retire = []             # [(sesión vieja, chat nuevo)]: «Nueva» suelta la tarjeta vieja cuando la nueva ya tiene la suya
         self.ui_project = ('', '')      # («#»: carpeta elegida, la sesión a la vista cuando se eligió)
         self.ui_conv = 0                # cuál de sus conversaciones (la de siempre es la 0; las otras, «Otro chat»)
         GLib.timeout_add_seconds(1, self.poll_panels)
@@ -643,13 +644,14 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
         family = self.ui_family(cwd)
         if order == 'say_new':               # empezar de cero con el mismo agente, en el mismo lugar de la fila
             c.close()
-            self.ui_forget(c)
             more = self.chat_extra.get(key, [])
             if c in more:
-                more[more.index(c)] = self.chat_make(c.agent, c.cwd)
+                fresh = more[more.index(c)] = self.chat_make(c.agent, c.cwd)
             else:
                 self.chats.pop(key, None)
-                self.chat_for(c.agent, c.cwd)
+                fresh = self.chat_for(c.agent, c.cwd)
+            if c.session:                   # como en la v2, la tarjeta vieja se queda hasta que la nueva exista: sin ella la isla se cierra
+                self.ui_retire.append((c.session, fresh))
         elif order == 'say_split':           # «Otro chat»: otra conversación al lado, sin tocar las que hay
             if c.agent in chat_mod.SINGLE_AGENTS or len(family) >= chat_mod.MAX_CHATS:
                 return 'no cabe otra conversación con este agente'
@@ -881,6 +883,13 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
 
     def poll_panels(self):
         """Cada segundo, con alguien escuchando en `elyares-ui.sock`: los datos de los paneles para QML."""
+        for item in list(self.ui_retire):
+            gone, fresh = item
+            if fresh.session or fresh not in self.all_chats():      # la nueva ya tiene tarjeta (o se cerró): la vieja sobra
+                self.ui_retire.remove(item)
+                old = self.model.sessions.pop(gone, None)
+                if old is not None:
+                    old.release()
         if self.ui.clients:
             cwd = self.ui_cwd()
             fresh = {**self.panels.collect(cwd, self.ui_want), **self.ui_projects(), 'chat': self.ui_chat(cwd), 'flows': self.ui_flows(), 'sprites': self.ui_sprites,
@@ -1144,6 +1153,13 @@ class Island(chatview.ChatView, projectview.ProjectView, boxview.BoxesView, gitf
             why = '' if (msg or {}).get('peer') and 'claude' not in msg['peer'] else 'no se abre desde una sesión de Claude'
             if not why and not servers.connect(str(msg.get('alias', ''))):
                 why = 'ese servidor no está en ~/.ssh/config'
+            if req:
+                req.reply({'ok': not why, 'why': why})
+        elif order in ('box_up', 'box_stop'):       # Docker de QML: levantar o tumbar (sin borrar) un proyecto de DevHerd
+            peer = (msg or {}).get('peer')
+            why = 'no se maneja desde una sesión de Claude' if not peer or 'claude' in peer else \
+                self.panels.box_act('up' if order == 'box_up' else 'stop-project', str(msg.get('target', ''))[:300])
+            self.poll_soon()
             if req:
                 req.reply({'ok': not why, 'why': why})
         elif order in ('flow_run', 'flow_stop'):
